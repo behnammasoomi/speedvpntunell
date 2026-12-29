@@ -1,0 +1,862 @@
+package panel
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"net"
+	"net/http"
+	"strings"
+	"time"
+
+	"speedvpntunell/internal/model"
+	"speedvpntunell/internal/randutil"
+	"speedvpntunell/internal/tunnel"
+	"speedvpntunell/internal/validate"
+)
+
+type tunnelInput struct {
+	Name         string         `json:"name"`
+	NodeID       string         `json:"node_id"`
+	Engine       string         `json:"engine"`
+	Protocol     string         `json:"protocol"`
+	Enabled      *bool          `json:"enabled"`
+	AutoStart    *bool          `json:"auto_start"`
+	AutoRestart  *bool          `json:"auto_restart"`
+	PublicPort   int            `json:"public_port"`
+	TargetHost   string         `json:"target_host"`
+	TargetPort   int            `json:"target_port"`
+	ControlPort  int            `json:"control_port"`
+	HubIface     string         `json:"hub_iface"`
+	GreLocalIP   string         `json:"gre_local_ip"`
+	GreRemoteIP  string         `json:"gre_remote_ip"`
+	GreKey       int            `json:"gre_key"`
+	Secret       string         `json:"secret"`
+	EngineConfig map[string]any `json:"engine_config"`
+}
+
+// applyResult is the outcome of building/checking a tunnel on both servers.
+type applyResult struct {
+	OK        bool                     `json:"ok"`
+	Error     string                   `json:"error,omitempty"`
+	Message   string                   `json:"message,omitempty"`
+	Hub       *tunnel.Status           `json:"hub,omitempty"`
+	Node      *model.AgentTunnelStatus `json:"node,omitempty"`
+	NodeError string                   `json:"node_error,omitempty"`
+	Warnings  []string                 `json:"warnings,omitempty"`
+}
+
+type tunnelView struct {
+	model.Tunnel
+	NodeName   string `json:"node_name,omitempty"`
+	ClientLink string `json:"client_link,omitempty"`
+}
+
+func (s *Server) viewOf(t model.Tunnel, nodes []model.Node) tunnelView {
+	v := tunnelView{Tunnel: t}
+	for _, n := range nodes {
+		if n.ID == t.NodeID {
+			v.NodeName = n.Name
+			break
+		}
+	}
+	if t.Engine == model.EngineXray && t.Enabled {
+		hubIP := strings.TrimSpace(s.store.Settings().PublicIP)
+		if hubIP == "" {
+			hubIP = t.HubPublicIP
+		}
+		v.ClientLink = tunnel.XrayClientLink(t, hubIP)
+	}
+	return v
+}
+
+func (s *Server) viewByID(id string) (tunnelView, bool) {
+	t, ok := s.store.Tunnel(id)
+	if !ok {
+		return tunnelView{}, false
+	}
+	return s.viewOf(t, s.store.Nodes()), true
+}
+
+func (s *Server) handleTunnelsList(w http.ResponseWriter, r *http.Request) {
+	tunnels := s.store.Tunnels()
+	nodes := s.store.Nodes()
+	out := make([]tunnelView, 0, len(tunnels))
+	for _, t := range tunnels {
+		out = append(out, s.viewOf(t, nodes))
+	}
+	writeOK(w, map[string]any{"tunnels": out})
+}
+
+func (s *Server) handleTunnelGet(w http.ResponseWriter, r *http.Request) {
+	v, ok := s.viewByID(r.PathValue("id"))
+	if !ok {
+		writeErr(w, http.StatusNotFound, "تونل یافت نشد")
+		return
+	}
+	writeOK(w, map[string]any{"tunnel": v})
+}
+
+func (s *Server) handleTunnelCreate(w http.ResponseWriter, r *http.Request) {
+	var in tunnelInput
+	if err := decodeJSON(r, &in, 64<<10); err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	base := model.Tunnel{ID: model.NewID("tun")}
+	t, err := s.prepareTunnel(base, in, true)
+	if err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	if err := s.store.UpsertTunnel(t); err != nil {
+		writeErr(w, http.StatusInternalServerError, "ذخیره تونل ناموفق بود")
+		return
+	}
+	s.audit(r, sessionFrom(r).User, "tunnel.create", t.ID, t.Name+" ["+t.Engine+"]")
+
+	var res *applyResult
+	if t.Enabled && t.AutoStart {
+		s.opMu.Lock()
+		node, ok := s.store.Node(t.NodeID)
+		if ok {
+			ctx, cancel := context.WithTimeout(r.Context(), 25*time.Second)
+			ar := s.applyTunnelLocked(ctx, t, node)
+			cancel()
+			res = &ar
+		}
+		s.opMu.Unlock()
+	}
+	v, _ := s.viewByID(t.ID)
+	if res != nil && res.OK {
+		s.notifyEvent(t.ID, fmt.Sprintf("✅ تونل «%s» روی سرور ایران و خارج فعال شد.", t.Name), 2*time.Minute)
+	}
+	writeJSON(w, http.StatusCreated, map[string]any{"tunnel": v, "apply": res})
+}
+
+func (s *Server) handleTunnelUpdate(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	old, ok := s.store.Tunnel(id)
+	if !ok {
+		writeErr(w, http.StatusNotFound, "تونل یافت نشد")
+		return
+	}
+	var in tunnelInput
+	if err := decodeJSON(r, &in, 64<<10); err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	updated, err := s.prepareTunnel(old, in, false)
+	if err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+
+	s.opMu.Lock()
+	var warnings []string
+	oldNode, oldNodeOK := s.store.Node(old.NodeID)
+	if oldNodeOK && (old.Status == model.StatusRunning || old.Status == model.StatusDegraded || old.Status == model.StatusError) {
+		ctx, cancel := context.WithTimeout(r.Context(), 15*time.Second)
+		warnings = s.stopTunnelLocked(ctx, old, oldNode)
+		cancel()
+	}
+	if err := s.store.UpsertTunnel(updated); err != nil {
+		s.opMu.Unlock()
+		writeErr(w, http.StatusInternalServerError, "ذخیره تونل ناموفق بود")
+		return
+	}
+	var res *applyResult
+	if updated.Enabled && updated.AutoStart {
+		node, ok := s.store.Node(updated.NodeID)
+		if ok {
+			ctx, cancel := context.WithTimeout(r.Context(), 25*time.Second)
+			ar := s.applyTunnelLocked(ctx, updated, node)
+			cancel()
+			res = &ar
+		}
+	}
+	s.opMu.Unlock()
+
+	s.audit(r, sessionFrom(r).User, "tunnel.update", updated.ID, updated.Name)
+	v, _ := s.viewByID(updated.ID)
+	writeOK(w, map[string]any{"tunnel": v, "apply": res, "warnings": warnings})
+}
+
+func (s *Server) handleTunnelDelete(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	t, ok := s.store.Tunnel(id)
+	if !ok {
+		writeErr(w, http.StatusNotFound, "تونل یافت نشد")
+		return
+	}
+	s.opMu.Lock()
+	var warnings []string
+	if node, ok := s.store.Node(t.NodeID); ok {
+		ctx, cancel := context.WithTimeout(r.Context(), 15*time.Second)
+		warnings = s.stopTunnelLocked(ctx, t, node)
+		cancel()
+	} else {
+		ctx, cancel := context.WithTimeout(r.Context(), 8*time.Second)
+		_ = s.mgr.Stop(ctx, s.applyInputFor(t, model.Node{}))
+		cancel()
+	}
+	s.store.DeleteTunnel(id)
+	s.opMu.Unlock()
+	s.audit(r, sessionFrom(r).User, "tunnel.delete", id, t.Name)
+	writeOK(w, map[string]any{"ok": true, "warnings": warnings})
+}
+
+func (s *Server) handleTunnelApply(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	t, ok := s.store.Tunnel(id)
+	if !ok {
+		writeErr(w, http.StatusNotFound, "تونل یافت نشد")
+		return
+	}
+	if !t.Enabled {
+		writeErr(w, http.StatusConflict, "این تونل غیرفعال است؛ ابتدا آن را ویرایش و فعال کنید")
+		return
+	}
+	node, ok := s.store.Node(t.NodeID)
+	if !ok {
+		writeErr(w, http.StatusConflict, "سرور خارجی این تونل یافت نشد")
+		return
+	}
+	s.opMu.Lock()
+	ctx, cancel := context.WithTimeout(r.Context(), 25*time.Second)
+	res := s.applyTunnelLocked(ctx, t, node)
+	cancel()
+	s.opMu.Unlock()
+	s.audit(r, sessionFrom(r).User, "tunnel.apply", id, t.Name+" → "+res.Message)
+	v, _ := s.viewByID(id)
+	if res.OK {
+		s.notifyEvent(id+":ok", fmt.Sprintf("✅ تونل «%s» با موفقیت فعال شد.", t.Name), 2*time.Minute)
+	} else if res.Error != "" {
+		s.notifyEvent(id+":err", fmt.Sprintf("⚠️ خطا در راه‌اندازی تونل «%s»: %s", t.Name, res.Error), 5*time.Minute)
+	}
+	writeOK(w, map[string]any{"apply": res, "tunnel": v})
+}
+
+func (s *Server) handleTunnelStop(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	t, ok := s.store.Tunnel(id)
+	if !ok {
+		writeErr(w, http.StatusNotFound, "تونل یافت نشد")
+		return
+	}
+	node, _ := s.store.Node(t.NodeID)
+	s.opMu.Lock()
+	ctx, cancel := context.WithTimeout(r.Context(), 15*time.Second)
+	warnings := s.stopTunnelLocked(ctx, t, node)
+	cancel()
+	s.opMu.Unlock()
+	s.audit(r, sessionFrom(r).User, "tunnel.stop", id, t.Name)
+	v, _ := s.viewByID(id)
+	writeOK(w, map[string]any{"ok": len(warnings) == 0, "warnings": warnings, "tunnel": v})
+}
+
+func (s *Server) handleTunnelRestart(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	t, ok := s.store.Tunnel(id)
+	if !ok {
+		writeErr(w, http.StatusNotFound, "تونل یافت نشد")
+		return
+	}
+	if !t.Enabled {
+		writeErr(w, http.StatusConflict, "این تونل غیرفعال است")
+		return
+	}
+	node, ok := s.store.Node(t.NodeID)
+	if !ok {
+		writeErr(w, http.StatusConflict, "سرور خارجی این تونل یافت نشد")
+		return
+	}
+	s.opMu.Lock()
+	ctx, cancel := context.WithTimeout(r.Context(), 15*time.Second)
+	warnings := s.stopTunnelLocked(ctx, t, node)
+	cancel()
+	ctx2, cancel2 := context.WithTimeout(r.Context(), 25*time.Second)
+	res := s.applyTunnelLocked(ctx2, t, node)
+	cancel2()
+	s.opMu.Unlock()
+	res.Warnings = append(warnings, res.Warnings...)
+	s.audit(r, sessionFrom(r).User, "tunnel.restart", id, t.Name+" → "+res.Message)
+	v, _ := s.viewByID(id)
+	writeOK(w, map[string]any{"apply": res, "tunnel": v})
+}
+
+func (s *Server) handleTunnelStatus(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	t, ok := s.store.Tunnel(id)
+	if !ok {
+		writeErr(w, http.StatusNotFound, "تونل یافت نشد")
+		return
+	}
+	node, _ := s.store.Node(t.NodeID)
+	s.opMu.Lock()
+	ctx, cancel := context.WithTimeout(r.Context(), 18*time.Second)
+	res := s.refreshTunnelLocked(ctx, t, node)
+	cancel()
+	s.opMu.Unlock()
+	v, _ := s.viewByID(id)
+	writeOK(w, map[string]any{"apply": res, "tunnel": v})
+}
+
+// ---------- tunnel preparation/validation ----------
+
+func strVal(v any) string {
+	if v == nil {
+		return ""
+	}
+	if s, ok := v.(string); ok {
+		return s
+	}
+	return fmt.Sprint(v)
+}
+
+func sanitizeEngineConfig(engine string, incoming map[string]any, prev model.Tunnel) (map[string]any, error) {
+	switch engine {
+	case model.EngineBackhaul:
+		tr := "tcp"
+		if incoming != nil {
+			if v := strings.ToLower(strings.TrimSpace(strVal(incoming["transport"]))); v != "" {
+				tr = v
+			}
+		}
+		return map[string]any{"transport": tr}, nil
+	case model.EngineXray:
+		cfg := map[string]any{}
+		if prev.Engine == model.EngineXray && prev.EngineConfig != nil {
+			for k, v := range prev.EngineConfig {
+				cfg[k] = v
+			}
+		}
+		if incoming != nil {
+			if raw, ok := incoming["server_name"]; ok {
+				sni := strings.ToLower(strings.TrimSpace(strVal(raw)))
+				if sni != "" {
+					if validate.Host(sni) != nil || len(sni) > 253 {
+						return nil, errors.New("دامنه SNI برای Xray نامعتبر است")
+					}
+					cfg["server_name"] = sni
+					cfg["dest"] = sni + ":443"
+				}
+			}
+			if raw, ok := incoming["flow"]; ok {
+				flow := strings.TrimSpace(strVal(raw))
+				switch flow {
+				case "":
+					// keep existing flow (or default) when the field is omitted/blank
+				case "none":
+					cfg["flow"] = ""
+				case "xtls-rprx-vision":
+					cfg["flow"] = flow
+				default:
+					return nil, errors.New("مقدار flow برای Xray پشتیبانی نمی‌شود")
+				}
+			}
+		}
+		return cfg, nil
+	default:
+		return nil, nil
+	}
+}
+
+func (s *Server) prepareTunnel(base model.Tunnel, in tunnelInput, creating bool) (model.Tunnel, error) {
+	t := base
+	settings := s.store.Settings()
+	if creating && t.Status == "" {
+		t.Status = model.StatusStopped
+	}
+
+	t.Name = strings.TrimSpace(in.Name)
+	if err := validate.Name(t.Name); err != nil {
+		return t, errors.New("نام تونل باید بین ۲ تا ۴۸ کاراکتر باشد")
+	}
+	t.Engine = strings.TrimSpace(in.Engine)
+	if err := validate.Engine(t.Engine); err != nil {
+		return t, errors.New("موتور تونل نامعتبر است")
+	}
+	node, ok := s.store.Node(strings.TrimSpace(in.NodeID))
+	if !ok {
+		return t, errors.New("سرور خارجی انتخاب‌شده یافت نشد؛ ابتدا یک نود اضافه کنید")
+	}
+	t.NodeID = node.ID
+
+	proto := strings.ToLower(strings.TrimSpace(in.Protocol))
+	if proto == "" {
+		proto = "tcp"
+	}
+	if proto != "tcp" && proto != "udp" {
+		return t, errors.New("پروتکل تونل باید tcp یا udp باشد")
+	}
+	t.Protocol = proto
+
+	if in.Enabled != nil {
+		t.Enabled = *in.Enabled
+	} else if creating {
+		t.Enabled = true
+	}
+	if in.AutoStart != nil {
+		t.AutoStart = *in.AutoStart
+	} else if creating {
+		t.AutoStart = true
+	}
+	if in.AutoRestart != nil {
+		t.AutoRestart = *in.AutoRestart
+	} else if creating {
+		t.AutoRestart = true
+	}
+
+	t.PublicPort = in.PublicPort
+	t.TargetPort = in.TargetPort
+	t.ControlPort = in.ControlPort
+	t.TargetHost = strings.TrimSpace(in.TargetHost)
+	t.GreKey = in.GreKey
+	t.HubIface = strings.ToLower(strings.TrimSpace(in.HubIface))
+
+	secret := strings.TrimSpace(in.Secret)
+	if secret == "" {
+		secret = base.Secret
+	}
+	if secret == "" {
+		secret = randutil.Token(24)
+	}
+	t.Secret = secret
+
+	if t.GreKey < 0 || int64(t.GreKey) > 4294967295 {
+		return t, errors.New("کلید GRE باید بین ۰ تا ۴۲۹۴۹۶۷۲۹۵ باشد")
+	}
+
+	cfg, err := sanitizeEngineConfig(t.Engine, in.EngineConfig, base)
+	if err != nil {
+		return t, err
+	}
+	t.EngineConfig = cfg
+
+	engine, ok := s.mgr.Engine(t.Engine)
+	if !ok {
+		return t, errors.New("موتور تونل پشتیبانی نمی‌شود")
+	}
+
+	if t.Engine == model.EngineXray && t.TargetPort == 0 {
+		t.TargetPort = 10443
+	}
+
+	// Collect sibling tunnels for uniqueness checks.
+	existing := s.store.Tunnels()
+	var siblings []model.Tunnel
+	for _, o := range existing {
+		if o.ID != t.ID {
+			siblings = append(siblings, o)
+		}
+	}
+
+	if t.TargetHost != "" {
+		if err := validate.Host(t.TargetHost); err != nil {
+			return t, errors.New("آدرس مقصد (Target Host) نامعتبر است")
+		}
+	}
+
+	// Reserved ports on the hub public interface.
+	if err := validate.Port(t.PublicPort); err != nil {
+		return t, errors.New("پورت عمومی باید بین ۱ تا ۶۵۵۳۵ باشد")
+	}
+	if t.PublicPort == settings.PanelPort {
+		return t, fmt.Errorf("پورت عمومی نباید با پورت پنل (%d) یکی باشد", settings.PanelPort)
+	}
+	if t.PublicPort == settings.AgentPort {
+		return t, fmt.Errorf("پورت عمومی نباید با پورت عامل نود (%d) یکی باشد", settings.AgentPort)
+	}
+	for _, o := range siblings {
+		if o.PublicPort == t.PublicPort {
+			return t, fmt.Errorf("پورت عمومی %d قبلاً توسط تونل «%s» استفاده شده است", t.PublicPort, o.Name)
+		}
+	}
+
+	needControl := t.Engine == model.EngineGREFRP || t.Engine == model.EngineBackhaul
+	if needControl {
+		if t.ControlPort == 0 {
+			t.ControlPort = allocateControlPort(siblings, settings, t.PublicPort)
+		} else {
+			if err := validate.Port(t.ControlPort); err != nil {
+				return t, errors.New("پورت کنترل باید بین ۱ تا ۶۵۵۳۵ باشد")
+			}
+			if t.ControlPort == t.PublicPort {
+				return t, errors.New("پورت کنترل نباید با پورت عمومی یکی باشد")
+			}
+			if t.ControlPort == settings.PanelPort || t.ControlPort == settings.AgentPort {
+				return t, errors.New("پورت کنترل نباید با پورت پنل یا عامل نود یکی باشد")
+			}
+		}
+	}
+	// No port may be shared between tunnels: public ports listen on 0.0.0.0 and
+	// control ports on the GRE address, which still collide on the same port.
+	for _, o := range siblings {
+		if t.ControlPort != 0 && o.ControlPort != 0 && t.ControlPort == o.ControlPort {
+			return t, fmt.Errorf("پورت کنترل %d قبلاً توسط تونل «%s» استفاده شده است", t.ControlPort, o.Name)
+		}
+		if t.PublicPort == o.ControlPort && o.ControlPort != 0 {
+			return t, fmt.Errorf("پورت عمومی %d با پورت کنترل تونل «%s» تداخل دارد", t.PublicPort, o.Name)
+		}
+		if t.ControlPort != 0 && t.ControlPort == o.PublicPort {
+			return t, fmt.Errorf("پورت کنترل %d با پورت عمومی تونل «%s» تداخل دارد", t.ControlPort, o.Name)
+		}
+	}
+
+	// Interface name uniqueness when set manually.
+	if t.HubIface != "" {
+		if err := validate.Iface(t.HubIface); err != nil {
+			return t, errors.New("نام اینترفیس GRE باید با حرف کوچک شروع شود و فقط شامل a-z، 0-9 و _ باشد (حداکثر ۱۵ کاراکتر)")
+		}
+		for _, o := range siblings {
+			if o.HubIface == t.HubIface || (o.HubIface == "" && tunnel.IfaceName(o.ID) == t.HubIface) {
+				return t, errors.New("این نام اینترفیس GRE قبلاً استفاده شده است")
+			}
+		}
+	}
+
+	// GRE addressing: auto-allocate a unique /30 when both are empty.
+	local := strings.TrimSpace(in.GreLocalIP)
+	remote := strings.TrimSpace(in.GreRemoteIP)
+	if local == "" && remote == "" {
+		local, remote = allocateGREPair(siblings)
+	} else {
+		if local == "" || remote == "" {
+			return t, errors.New("آی‌پی GRE سرور ایران و سرور خارج را هر دو وارد کنید یا هر دو را خالی بگذارید")
+		}
+		if err := validateGrePair(local, remote); err != nil {
+			return t, err
+		}
+		for _, o := range siblings {
+			if sameSlash30(local, o.GreLocalIP) {
+				return t, fmt.Errorf("محدوده GRE %s/30 قبلاً توسط تونل «%s» استفاده شده است", local, o.Name)
+			}
+		}
+	}
+	t.GreLocalIP = local
+	t.GreRemoteIP = remote
+
+	// Engine defaults (secrets, xray keys) and engine-specific validation.
+	tunnel.EnsureEngineDefaults(&t)
+	if err := engine.Validate(t); err != nil {
+		return t, err
+	}
+
+	if t.HubPublicIP == "" || creating {
+		if ip := strings.TrimSpace(settings.PublicIP); ip != "" {
+			t.HubPublicIP = ip
+		}
+	}
+	return t, nil
+}
+
+func allocateControlPort(siblings []model.Tunnel, settings model.Settings, publicPort int) int {
+	used := map[int]bool{settings.PanelPort: true, settings.AgentPort: true, publicPort: true}
+	for _, o := range siblings {
+		if o.ControlPort != 0 {
+			used[o.ControlPort] = true
+		}
+	}
+	for p := 7100; p < 65000; p++ {
+		if !used[p] {
+			return p
+		}
+	}
+	return 7100
+}
+
+func grePairFor(n int) (string, string) {
+	last := n * 4
+	b2 := 210 + last/256
+	b3 := last % 256
+	return fmt.Sprintf("10.%d.%d.1", b2, b3), fmt.Sprintf("10.%d.%d.2", b2, b3)
+}
+
+func allocateGREPair(siblings []model.Tunnel) (string, string) {
+	used := map[string]bool{}
+	for _, o := range siblings {
+		if o.GreLocalIP != "" {
+			used[greNetworkKey(o.GreLocalIP)] = true
+		}
+	}
+	for n := 0; n < 2944; n++ {
+		local, remote := grePairFor(n)
+		if !used[greNetworkKey(local)] {
+			return local, remote
+		}
+	}
+	return "10.200.255.1", "10.200.255.2"
+}
+
+func parseIPv4(s string) (net.IP, bool) {
+	ip := net.ParseIP(strings.TrimSpace(s))
+	if ip == nil {
+		return nil, false
+	}
+	v4 := ip.To4()
+	return v4, v4 != nil
+}
+
+func greNetworkKey(ipStr string) string {
+	ip, ok := parseIPv4(ipStr)
+	if !ok {
+		return ""
+	}
+	return fmt.Sprintf("%d.%d.%d", ip[0], ip[1], ip[2]&0xfc)
+}
+
+func sameSlash30(a, b string) bool {
+	if a == "" || b == "" {
+		return false
+	}
+	return greNetworkKey(a) == greNetworkKey(b)
+}
+
+func validateGrePair(local, remote string) error {
+	l, ok := parseIPv4(local)
+	if !ok {
+		return errors.New("آی‌پی GRE سرور ایران باید یک IPv4 معتبر باشد (مثلاً 10.210.0.1)")
+	}
+	r, ok := parseIPv4(remote)
+	if !ok {
+		return errors.New("آی‌پی GRE سرور خارج باید یک IPv4 معتبر باشد (مثلاً 10.210.0.2)")
+	}
+	lh, rh := l[3]&0x03, r[3]&0x03
+	if l[0] != r[0] || l[1] != r[1] || (l[2]&0xfc) != (r[2]&0xfc) {
+		return errors.New("دو آی‌پی GRE باید در یک ساب‌نت /30 مشترک باشند (مثلاً 10.210.0.1 و 10.210.0.2)")
+	}
+	if lh != 1 && lh != 2 {
+		return errors.New("آی‌پی GRE سرور ایران باید آدرس میزبان معتبر در /30 باشد (مثلاً .1 یا .2)")
+	}
+	if rh != 1 && rh != 2 {
+		return errors.New("آی‌پی GRE سرور خارج باید آدرس میزبان معتبر در /30 باشد (مثلاً .1 یا .2)")
+	}
+	if lh == rh {
+		return errors.New("آی‌پی GRE سرور ایران و سرور خارج نباید یکی باشند")
+	}
+	return nil
+}
+
+// ---------- apply / stop / refresh primitives (caller holds opMu) ----------
+
+func (s *Server) applyInputFor(t model.Tunnel, node model.Node) tunnel.ApplyInput {
+	settings := s.store.Settings()
+	hubIP := strings.TrimSpace(settings.PublicIP)
+	if hubIP == "" {
+		hubIP = strings.TrimSpace(t.HubPublicIP)
+	}
+	return tunnel.ApplyInput{
+		Tunnel:       t,
+		HubPublicIP:  hubIP,
+		NodePublicIP: strings.TrimSpace(node.PublicIP),
+		HubGreIP:     t.GreLocalIP,
+		NodeGreIP:    t.GreRemoteIP,
+	}
+}
+
+func (s *Server) saveTunnelStatus(id, status, msg string, latency float64, rx, tx uint64) {
+	_, _ = s.store.UpdateTunnel(id, func(t *model.Tunnel) {
+		t.Status = status
+		t.StatusMessage = msg
+		t.LastCheck = time.Now().UTC()
+		t.LatencyMS = latency
+		t.RXBytes = rx
+		t.TXBytes = tx
+	})
+}
+
+func pickLatency(a, b float64) float64 {
+	if a > 0 {
+		return a
+	}
+	return b
+}
+
+func (s *Server) applyTunnelLocked(ctx context.Context, t model.Tunnel, node model.Node) applyResult {
+	res := applyResult{}
+	settings := s.store.Settings()
+	s.mgr.SetSettings(settings)
+	in := s.applyInputFor(t, node)
+	if !node.Enabled {
+		res.Error = "سرور خارجی «" + node.Name + "» غیرفعال است؛ ابتدا آن را فعال کنید"
+		res.Message = res.Error
+		s.saveTunnelStatus(t.ID, model.StatusError, res.Message, 0, 0, 0)
+		return res
+	}
+	if err := validate.IPv4(in.HubPublicIP); err != nil {
+		res.Error = "آی‌پی عمومی سرور ایران نامعتبر یا خالی است؛ آن را در تنظیمات وارد کنید"
+		res.Message = res.Error
+		s.saveTunnelStatus(t.ID, model.StatusError, res.Message, 0, 0, 0)
+		return res
+	}
+	if err := validate.IPv4(in.NodePublicIP); err != nil {
+		res.Error = "آی‌پی عمومی سرور خارج نامعتبر است"
+		res.Message = res.Error
+		s.saveTunnelStatus(t.ID, model.StatusError, res.Message, 0, 0, 0)
+		return res
+	}
+
+	hubSt, hubErr := s.mgr.Apply(ctx, in)
+	res.Hub = &hubSt
+	if hubErr != nil {
+		res.Error = "سرور ایران: " + hubErr.Error()
+		res.Message = "راه‌اندازی روی سرور ایران ناموفق بود: " + hubErr.Error()
+		s.saveTunnelStatus(t.ID, model.StatusError, res.Message, 0, 0, 0)
+		return res
+	}
+
+	nctx, cancel := context.WithTimeout(ctx, 15*time.Second)
+	defer cancel()
+	req := model.ApplyRequest{
+		Tunnel:       t,
+		HubPublicIP:  in.HubPublicIP,
+		HubGreIP:     in.HubGreIP,
+		NodePublicIP: in.NodePublicIP,
+		NodeGreIP:    in.NodeGreIP,
+	}
+	nodeSt, nodeErr := s.nc.Apply(nctx, node, req)
+	if nodeErr != nil {
+		res.NodeError = nodeErr.Error()
+		res.Error = "سرور خارج («" + node.Name + "»): " + nodeErr.Error()
+		res.Message = "سرور ایران فعال شد اما اعمال روی سرور خارجی ناموفق بود: " + nodeErr.Error()
+		s.saveTunnelStatus(t.ID, model.StatusDegraded, res.Message, hubSt.LatencyMS, hubSt.RXBytes, hubSt.TXBytes)
+		_, _ = s.store.UpdateNode(node.ID, func(n *model.Node) {
+			n.Online = false
+			n.LastError = nodeErr.Error()
+		})
+		return res
+	}
+	res.Node = &nodeSt
+	_, _ = s.store.UpdateNode(node.ID, func(n *model.Node) {
+		n.Online = true
+		n.LastSeen = time.Now().UTC()
+		n.LastError = ""
+	})
+
+	if !nodeSt.Active || (nodeSt.Status != "" && nodeSt.Status != model.StatusRunning) {
+		state := model.StatusDegraded
+		switch nodeSt.Status {
+		case model.StatusError:
+			state = model.StatusError
+		case model.StatusStopped:
+			state = model.StatusStopped
+		}
+		msg := nodeSt.Message
+		if msg == "" {
+			msg = nodeSt.Status
+		}
+		res.Message = "سرور ایران فعال است؛ وضعیت سرور خارج: " + msg
+		res.Error = res.Message
+		s.saveTunnelStatus(t.ID, state, res.Message, pickLatency(hubSt.LatencyMS, nodeSt.LatencyMS), hubSt.RXBytes+nodeSt.RXBytes, hubSt.TXBytes+nodeSt.TXBytes)
+		return res
+	}
+
+	res.OK = true
+	res.Message = "تونل روی سرور ایران و سرور خارج فعال است"
+	s.saveTunnelStatus(t.ID, model.StatusRunning, res.Message, pickLatency(hubSt.LatencyMS, nodeSt.LatencyMS), hubSt.RXBytes+nodeSt.RXBytes, hubSt.TXBytes+nodeSt.TXBytes)
+	return res
+}
+
+func (s *Server) stopTunnelLocked(ctx context.Context, t model.Tunnel, node model.Node) []string {
+	var warnings []string
+	settings := s.store.Settings()
+	s.mgr.SetSettings(settings)
+	in := s.applyInputFor(t, node)
+	if err := s.mgr.Stop(ctx, in); err != nil {
+		warnings = append(warnings, "سرور ایران: "+err.Error())
+	}
+	if node.ID != "" && node.AgentURL != "" {
+		nctx, cancel := context.WithTimeout(ctx, 12*time.Second)
+		if err := s.nc.Stop(nctx, node, t.ID); err != nil {
+			warnings = append(warnings, "سرور خارج («"+node.Name+"»): "+err.Error())
+		}
+		cancel()
+	}
+	s.saveTunnelStatus(t.ID, model.StatusStopped, "تونل متوقف شد", 0, 0, 0)
+	return warnings
+}
+
+// refreshTunnelLocked probes the hub side locally and asks the node agent for
+// its view, then persists the merged state. It never starts or stops tunnels.
+func (s *Server) refreshTunnelLocked(ctx context.Context, t model.Tunnel, node model.Node) applyResult {
+	res := applyResult{}
+	settings := s.store.Settings()
+	s.mgr.SetSettings(settings)
+	in := s.applyInputFor(t, node)
+	hubSt := s.mgr.Status(ctx, in)
+	res.Hub = &hubSt
+
+	var nodeSt *model.AgentTunnelStatus
+	if node.ID != "" && node.AgentURL != "" {
+		nctx, cancel := context.WithTimeout(ctx, 8*time.Second)
+		ast, _, err := s.nc.Status(nctx, node)
+		cancel()
+		if err != nil {
+			res.NodeError = err.Error()
+		} else {
+			if ts, ok := ast.Tunnels[t.ID]; ok {
+				tsCopy := ts
+				nodeSt = &tsCopy
+				res.Node = nodeSt
+			}
+		}
+	} else {
+		res.NodeError = "سرور خارجی برای این تونل تنظیم نشده است"
+	}
+
+	state := model.StatusRunning
+	var msg string
+	switch {
+	case hubSt.State != model.StatusRunning && hubSt.State != model.StatusDegraded:
+		state = hubSt.State
+		if state == "" {
+			state = model.StatusStopped
+		}
+		msg = "سرور ایران: " + firstNonEmptyStr(hubSt.Message, "وضعیت نامشخص")
+		if nodeSt != nil && nodeSt.Active {
+			msg += " (سرور خارج فعال است)"
+		}
+	case res.NodeError != "":
+		state = model.StatusDegraded
+		msg = "سرور ایران: " + firstNonEmptyStr(hubSt.Message, "فعال") + "؛ ارتباط با عامل سرور خارج برقرار نشد: " + res.NodeError
+	case nodeSt == nil:
+		state = model.StatusDegraded
+		msg = "سرور ایران: " + firstNonEmptyStr(hubSt.Message, "فعال") + "؛ تونل روی سرور خارج اعمال نشده است"
+	case !nodeSt.Active:
+		state = nodeSt.Status
+		if state != model.StatusError && state != model.StatusStopped {
+			state = model.StatusDegraded
+		}
+		msg = "سرور خارج: " + firstNonEmptyStr(nodeSt.Message, firstNonEmptyStr(nodeSt.Status, "غیرفعال"))
+	case hubSt.State == model.StatusDegraded:
+		state = model.StatusDegraded
+		msg = "سرور ایران: " + hubSt.Message + "؛ سرور خارج فعال است"
+	default:
+		state = model.StatusRunning
+		msg = "هر دو طرف فعال هستند"
+	}
+	res.OK = state == model.StatusRunning
+	res.Message = msg
+	if !res.OK {
+		res.Error = msg
+	}
+	lat := hubSt.LatencyMS
+	rx, tx := hubSt.RXBytes, hubSt.TXBytes
+	if nodeSt != nil {
+		lat = pickLatency(lat, nodeSt.LatencyMS)
+		rx += nodeSt.RXBytes
+		tx += nodeSt.TXBytes
+	}
+	s.saveTunnelStatus(t.ID, state, msg, lat, rx, tx)
+	return res
+}
+
+func firstNonEmptyStr(vals ...string) string {
+	for _, v := range vals {
+		if strings.TrimSpace(v) != "" {
+			return v
+		}
+	}
+	return ""
+}

@@ -1,0 +1,50 @@
+<!doctype html>
+<html lang="fa" dir="rtl">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="svp-base" content="{{.Base}}">
+  <title>ورود | {{.Product}}</title>
+  <link rel="icon" type="image/svg+xml" href="{{.Base}}/static/favicon.svg">
+  <link rel="stylesheet" href="{{.Base}}/static/auth.css">
+  <script src="{{.Base}}/static/login.js" defer></script>
+</head>
+<body class="auth-body">
+  <main class="auth-wrap">
+    <section class="auth-hero">
+      <div class="brand-mark" aria-hidden="true">
+        <svg viewBox="0 0 64 64" role="img"><use href="{{.Base}}/static/favicon.svg#mark"></use></svg>
+      </div>
+      <h1>{{.Product}}</h1>
+      <p class="auth-tagline">پنل مدیریت تونل معکوس؛ ورودی کاربران روی سرور ایران، خروجی ترافیک از سرور خارج.</p>
+      <ul class="auth-points">
+        <li>GRE + FRP / Backhaul / Xray VLESS Reality</li>
+        <li>مدیریت چند سرور خارجی و پایش سلامت خودکار</li>
+        <li>بکاپ رمزنگاری‌شده AES-256-GCM</li>
+      </ul>
+      <span class="auth-version">نسخه {{.Version}}</span>
+    </section>
+    <section class="auth-card">
+      <h2>ورود به پنل</h2>
+      <p class="auth-sub">با حساب مدیر وارد شوید.</p>
+      <form id="login-form" autocomplete="on" novalidate>
+        <label class="field">
+          <span>نام کاربری</span>
+          <input id="login-username" name="username" type="text" autocomplete="username" required autofocus>
+        </label>
+        <label class="field">
+          <span>رمز عبور</span>
+          <input id="login-password" name="password" type="password" autocomplete="current-password" required>
+        </label>
+        <label class="field">
+          <span>کد تأیید دو مرحله‌ای <small>(اگر فعال است)</small></span>
+          <input id="login-totp" name="totp" type="text" inputmode="numeric" autocomplete="one-time-code" maxlength="6" placeholder="۶ رقم">
+        </label>
+        <div id="login-error" class="form-error" role="alert" hidden></div>
+        <button id="login-submit" class="btn btn-primary btn-block" type="submit">ورود</button>
+      </form>
+      <p class="auth-note">اگر رمز عبور را فراموش کرده‌اید، روی سرور دستور <code>speedvpntunell reset-password</code> را اجرا کنید.</p>
+    </section>
+  </main>
+</body>
+</html>

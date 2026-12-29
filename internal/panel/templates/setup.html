@@ -1,0 +1,53 @@
+<!doctype html>
+<html lang="fa" dir="rtl">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="svp-base" content="{{.Base}}">
+  <title>راه‌اندازی اولیه | {{.Product}}</title>
+  <link rel="icon" type="image/svg+xml" href="{{.Base}}/static/favicon.svg">
+  <link rel="stylesheet" href="{{.Base}}/static/auth.css">
+  <script src="{{.Base}}/static/setup.js" defer></script>
+</head>
+<body class="auth-body">
+  <main class="auth-wrap">
+    <section class="auth-hero">
+      <div class="brand-mark" aria-hidden="true">
+        <svg viewBox="0 0 64 64" role="img"><use href="{{.Base}}/static/favicon.svg#mark"></use></svg>
+      </div>
+      <h1>راه‌اندازی اولیه</h1>
+      <p class="auth-tagline">برای اولین بار حساب مدیر پنل را بسازید. کد راه‌اندازی اولیه در فایل <code>setup-code.txt</code> داخل پوشه داده پنل قرار دارد.</p>
+      <ul class="auth-points">
+        <li>کد راه‌اندازی را از خروجی نصب یا فایل <code>/etc/speedvpntunell/setup-code.txt</code> بردارید.</li>
+        <li>نام کاربری و یک رمز عبور قوی (حداقل ۱۰ کاراکتر) انتخاب کنید.</li>
+        <li>پس از ساخت حساب، کد راه‌اندازی باطل می‌شود.</li>
+      </ul>
+      <span class="auth-version">نسخه {{.Version}}</span>
+    </section>
+    <section class="auth-card">
+      <h2>ساخت حساب مدیر</h2>
+      <p class="auth-sub">این مرحله فقط یک بار انجام می‌شود.</p>
+      <form id="setup-form" novalidate>
+        <label class="field">
+          <span>کد راه‌اندازی اولیه</span>
+          <input id="setup-code" name="setup_code" type="text" autocomplete="off" required autofocus>
+        </label>
+        <label class="field">
+          <span>نام کاربری مدیر</span>
+          <input id="setup-username" name="username" type="text" autocomplete="username" value="admin" required>
+        </label>
+        <label class="field">
+          <span>رمز عبور (حداقل ۱۰ کاراکتر)</span>
+          <input id="setup-password" name="password" type="password" autocomplete="new-password" minlength="10" required>
+        </label>
+        <label class="field">
+          <span>تکرار رمز عبور</span>
+          <input id="setup-password2" name="password2" type="password" autocomplete="new-password" minlength="10" required>
+        </label>
+        <div id="setup-error" class="form-error" role="alert" hidden></div>
+        <button id="setup-submit" class="btn btn-primary btn-block" type="submit">ساخت حساب و ورود</button>
+      </form>
+    </section>
+  </main>
+</body>
+</html>

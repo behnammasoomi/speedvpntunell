@@ -1,0 +1,544 @@
+package tunnel
+
+import (
+	"context"
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"testing"
+	"time"
+
+	"speedvpntunell/internal/model"
+	"speedvpntunell/internal/system"
+)
+
+func dryEnv(t *testing.T, role string) Env {
+	t.Helper()
+	return Env{
+		DataDir: t.TempDir(),
+		Role:    role,
+		DryRun:  true,
+		Runner:  &system.ExecRunner{Dry: true},
+		Procs:   NewProcessManager(true),
+		Relays:  NewRelayManager(true),
+		Now:     time.Now,
+	}
+}
+
+func baseTunnel(engine string) model.Tunnel {
+	t := model.Tunnel{
+		ID:           "tun_abc123",
+		Name:         "Test",
+		Engine:       engine,
+		Protocol:     "tcp",
+		Enabled:      true,
+		PublicPort:   2022,
+		TargetPort:   22,
+		GreLocalIP:   "10.210.0.1",
+		GreRemoteIP:  "10.210.0.2",
+		Secret:       "0123456789abcdef0123456789abcdef",
+		HubPublicIP:  "203.0.113.10",
+		ControlPort:  7100,
+		Status:       model.StatusStopped,
+		EngineConfig: nil,
+	}
+	if engine == model.EngineXray {
+		t.PublicPort = 9443
+		t.TargetPort = 10443
+		t.ControlPort = 0
+	}
+	if engine == model.EngineGRELink {
+		t.TargetPort = 80
+		t.ControlPort = 0
+	}
+	return t
+}
+
+func sampleInput(t model.Tunnel) ApplyInput {
+	return ApplyInput{
+		Tunnel:       t,
+		HubPublicIP:  "203.0.113.10",
+		NodePublicIP: "198.51.100.20",
+		HubGreIP:     "10.210.0.1",
+		NodeGreIP:    "10.210.0.2",
+	}
+}
+
+func TestEngineValidation(t *testing.T) {
+	frp := &GREFRPEngine{}
+	bh := &BackhaulEngine{}
+	xr := &XrayEngine{}
+	link := &GRELinkEngine{}
+
+	validFRP := baseTunnel(model.EngineGREFRP)
+	if err := frp.Validate(validFRP); err != nil {
+		t.Fatalf("valid gre-frp rejected: %v", err)
+	}
+	validUDP := baseTunnel(model.EngineGREFRP)
+	validUDP.Protocol = "udp"
+	if err := frp.Validate(validUDP); err != nil {
+		t.Fatalf("valid udp gre-frp rejected: %v", err)
+	}
+
+	bad := []struct {
+		name   string
+		engine string
+		mut    func(*model.Tunnel)
+	}{
+		{"frp same public/control", model.EngineGREFRP, func(x *model.Tunnel) { x.ControlPort = x.PublicPort }},
+		{"frp bad public port", model.EngineGREFRP, func(x *model.Tunnel) { x.PublicPort = 0 }},
+		{"frp bad target port", model.EngineGREFRP, func(x *model.Tunnel) { x.TargetPort = 70000 }},
+		{"frp short secret", model.EngineGREFRP, func(x *model.Tunnel) { x.Secret = "short" }},
+		{"frp bad gre local", model.EngineGREFRP, func(x *model.Tunnel) { x.GreLocalIP = "not-an-ip" }},
+		{"frp same gre", model.EngineGREFRP, func(x *model.Tunnel) { x.GreRemoteIP = x.GreLocalIP }},
+		{"backhaul bad transport", model.EngineBackhaul, func(x *model.Tunnel) { x.EngineConfig = map[string]any{"transport": "carrier-pigeon"} }},
+		{"backhaul udp transport on tcp", model.EngineBackhaul, func(x *model.Tunnel) { x.EngineConfig = map[string]any{"transport": "udp"} }},
+		{"backhaul bad target host", model.EngineBackhaul, func(x *model.Tunnel) { x.TargetHost = "bad host!" }},
+		{"backhaul same ports", model.EngineBackhaul, func(x *model.Tunnel) { x.ControlPort = x.PublicPort }},
+		{"xray udp", model.EngineXray, func(x *model.Tunnel) { x.Protocol = "udp" }},
+		{"xray bad target port", model.EngineXray, func(x *model.Tunnel) { x.TargetPort = 0 }},
+		{"xray bad public port", model.EngineXray, func(x *model.Tunnel) { x.PublicPort = 65536 }},
+		{"link udp", model.EngineGRELink, func(x *model.Tunnel) { x.Protocol = "udp" }},
+		{"link bad target host", model.EngineGRELink, func(x *model.Tunnel) { x.TargetHost = "no spaces allowed" }},
+		{"link bad target port", model.EngineGRELink, func(x *model.Tunnel) { x.TargetPort = -1 }},
+	}
+	engines := map[string]Engine{
+		model.EngineGREFRP: frp, model.EngineBackhaul: bh, model.EngineXray: xr, model.EngineGRELink: link,
+	}
+	for _, tc := range bad {
+		tun := baseTunnel(tc.engine)
+		if tc.engine == model.EngineBackhaul {
+			tun.EngineConfig = map[string]any{"transport": "tcp"}
+		}
+		if tc.engine == model.EngineXray {
+			EnsureEngineDefaults(&tun)
+		}
+		tc.mut(&tun)
+		if err := engines[tc.engine].Validate(tun); err == nil {
+			t.Errorf("%s: expected validation error", tc.name)
+		}
+	}
+
+	// Valid backhaul transports.
+	for _, tr := range []string{"tcp", "tcpmux", "ws", "wss", "wsmux", "wssmux"} {
+		tun := baseTunnel(model.EngineBackhaul)
+		tun.EngineConfig = map[string]any{"transport": tr}
+		if err := bh.Validate(tun); err != nil {
+			t.Errorf("backhaul transport %q rejected: %v", tr, err)
+		}
+	}
+	// UDP transport requires UDP protocol.
+	tun := baseTunnel(model.EngineBackhaul)
+	tun.Protocol = "udp"
+	tun.EngineConfig = map[string]any{"transport": "udp"}
+	if err := bh.Validate(tun); err != nil {
+		t.Errorf("backhaul udp over udp rejected: %v", err)
+	}
+}
+
+func TestEnsureEngineDefaults(t *testing.T) {
+	tun := baseTunnel(model.EngineXray)
+	EnsureEngineDefaults(&tun)
+	cfg := tun.EngineConfig
+	for _, k := range []string{"uuid", "private_key", "public_key", "short_id", "server_name", "flow", "dest"} {
+		if str(cfg[k]) == "" {
+			t.Errorf("default for %q was not filled", k)
+		}
+	}
+	if cfg["server_name"] != "www.cloudflare.com" || cfg["flow"] != "xtls-rprx-vision" {
+		t.Fatalf("unexpected defaults: %+v", cfg)
+	}
+	if cfg["dest"] != "www.cloudflare.com:443" {
+		t.Fatalf("unexpected dest: %v", cfg["dest"])
+	}
+	if len(tun.Secret) < 8 {
+		t.Fatal("secret default missing")
+	}
+	// Idempotent: a second call must keep generated keys.
+	before := cfg["private_key"]
+	EnsureEngineDefaults(&tun)
+	if tun.EngineConfig["private_key"] != before {
+		t.Fatal("EnsureEngineDefaults regenerated existing keys")
+	}
+	// Explicit empty flow must be preserved (flow disabled by operator).
+	off := baseTunnel(model.EngineXray)
+	off.EngineConfig = map[string]any{"flow": ""}
+	EnsureEngineDefaults(&off)
+	if v, ok := off.EngineConfig["flow"]; !ok || str(v) != "" {
+		t.Fatalf("explicit empty flow overwritten: %+v", off.EngineConfig)
+	}
+}
+
+func TestFRPConfigGeneration(t *testing.T) {
+	tun := baseTunnel(model.EngineGREFRP)
+	tun.Secret = `se"cret\with'quotes`
+	frps := buildFRPSConfig(tun, "10.210.0.1")
+	for _, want := range []string{
+		`bindAddr = "10.210.0.1"`,
+		`bindPort = 7100`,
+		`auth.token = "se\"cret\\with'quotes"`,
+		`allowPorts = [{ start = 2022, end = 2022 }]`,
+		`auth.method = "token"`,
+	} {
+		if !strings.Contains(frps, want) {
+			t.Errorf("frps config missing %q:\n%s", want, frps)
+		}
+	}
+	frpc := buildFRPCConfig(tun, "10.210.0.1", "udp")
+	for _, want := range []string{
+		`serverAddr = "10.210.0.1"`,
+		`serverPort = 7100`,
+		`type = "udp"`,
+		`localIP = "127.0.0.1"`,
+		`localPort = 22`,
+		`remotePort = 2022`,
+	} {
+		if !strings.Contains(frpc, want) {
+			t.Errorf("frpc config missing %q:\n%s", want, frpc)
+		}
+	}
+	tun.TargetHost = "10.210.0.2"
+	if got := buildFRPCConfig(tun, "10.210.0.1", "tcp"); !strings.Contains(got, `localIP = "10.210.0.2"`) {
+		t.Errorf("target host not used:\n%s", got)
+	}
+}
+
+func TestBackhaulConfigGeneration(t *testing.T) {
+	tun := baseTunnel(model.EngineBackhaul)
+	tun.EngineConfig = map[string]any{"transport": "tcpmux"}
+	tun.TargetHost = "10.210.0.2"
+	server := buildBackhaulServer(tun, "10.210.0.1", "tcpmux", "/tmp/c.crt", "/tmp/c.key")
+	for _, want := range []string{
+		"[server]",
+		`bind_addr = "10.210.0.1:7100"`,
+		`transport = "tcpmux"`,
+		`token = "` + tun.Secret + `"`,
+		`tls_cert = "/tmp/c.crt"`,
+		`ports = ["2022=10.210.0.2:22"]`,
+	} {
+		if !strings.Contains(server, want) {
+			t.Errorf("backhaul server config missing %q:\n%s", want, server)
+		}
+	}
+	client := buildBackhaulClient(tun, "10.210.0.1", "tcpmux")
+	for _, want := range []string{
+		"[client]",
+		`remote_addr = "10.210.0.1:7100"`,
+		`transport = "tcpmux"`,
+		`token = "` + tun.Secret + `"`,
+	} {
+		if !strings.Contains(client, want) {
+			t.Errorf("backhaul client config missing %q:\n%s", want, client)
+		}
+	}
+	// Without an explicit target host the server dials 127.0.0.1 by default.
+	tun.TargetHost = ""
+	if got := buildBackhaulServer(tun, "10.210.0.1", "tcp", "", ""); !strings.Contains(got, `ports = ["2022=127.0.0.1:22"]`) {
+		t.Errorf("unexpected default target:\n%s", got)
+	}
+	if strings.Contains(server, "tls_cert") && strings.Contains(buildBackhaulServer(tun, "10.210.0.1", "tcp", "", ""), "tls_cert") {
+		t.Error("tls cert must not be set when cert paths are empty")
+	}
+}
+
+func TestXrayServerConfigAndClientLink(t *testing.T) {
+	tun := baseTunnel(model.EngineXray)
+	EnsureEngineDefaults(&tun)
+	raw, err := buildXrayServerConfig(tun, "10.210.0.2")
+	if err != nil {
+		t.Fatalf("buildXrayServerConfig: %v", err)
+	}
+	var doc map[string]any
+	if err := json.Unmarshal(raw, &doc); err != nil {
+		t.Fatalf("generated Xray config is not valid JSON: %v\n%s", err, raw)
+	}
+	inbounds := doc["inbounds"].([]any)
+	in := inbounds[0].(map[string]any)
+	if in["listen"] != "10.210.0.2" || in["port"].(float64) != 10443 || in["protocol"] != "vless" {
+		t.Fatalf("unexpected inbound: %+v", in)
+	}
+	stream := in["streamSettings"].(map[string]any)
+	rs := stream["realitySettings"].(map[string]any)
+	if rs["privateKey"] != tun.EngineConfig["private_key"] {
+		t.Fatalf("private key mismatch: %+v", rs)
+	}
+	if rs["dest"] != "www.cloudflare.com:443" {
+		t.Fatalf("unexpected dest: %+v", rs)
+	}
+	client := in["settings"].(map[string]any)["clients"].([]any)[0].(map[string]any)
+	if client["id"] != tun.EngineConfig["uuid"] || client["flow"] != "xtls-rprx-vision" {
+		t.Fatalf("unexpected client: %+v", client)
+	}
+
+	// Flow disabled.
+	off := tun
+	cfgCopy := map[string]any{}
+	for k, v := range tun.EngineConfig {
+		cfgCopy[k] = v
+	}
+	cfgCopy["flow"] = ""
+	off.EngineConfig = cfgCopy
+	rawOff, err := buildXrayServerConfig(off, "10.210.0.2")
+	if err != nil {
+		t.Fatalf("config without flow: %v", err)
+	}
+	if strings.Contains(string(rawOff), `"flow"`) {
+		t.Fatalf("flow must be omitted when disabled:\n%s", rawOff)
+	}
+	if strings.Contains(XrayClientLink(off, "203.0.113.10"), "flow=") {
+		t.Fatal("client link must not contain flow when disabled")
+	}
+
+	// Missing keys must fail clearly.
+	empty := baseTunnel(model.EngineXray)
+	empty.EngineConfig = map[string]any{"uuid": "u"}
+	if _, err := buildXrayServerConfig(empty, "10.210.0.2"); err == nil {
+		t.Fatal("incomplete Xray config accepted")
+	}
+
+	link := XrayClientLink(tun, "203.0.113.10")
+	for _, want := range []string{
+		"vless://" + str(tun.EngineConfig["uuid"]) + "@203.0.113.10:9443?",
+		"encryption=none", "security=reality",
+		"sni=www.cloudflare.com",
+		"pbk=" + str(tun.EngineConfig["public_key"]),
+		"sid=" + str(tun.EngineConfig["short_id"]),
+		"flow=xtls-rprx-vision",
+		"#Test",
+	} {
+		if !strings.Contains(link, want) {
+			t.Errorf("client link missing %q: %s", want, link)
+		}
+	}
+	// Falls back to the stored hub IP when settings are empty.
+	if got := XrayClientLink(tun, ""); !strings.Contains(got, "@203.0.113.10:9443") {
+		t.Errorf("expected fallback to tunnel hub IP: %s", got)
+	}
+	// Without a uuid no link can be built.
+	if got := XrayClientLink(baseTunnel(model.EngineXray), "203.0.113.10"); got != "" {
+		t.Errorf("expected empty link without uuid, got %s", got)
+	}
+}
+
+func TestGenerateX25519KeyPair(t *testing.T) {
+	priv, pub, err := GenerateX25519KeyPair()
+	if err != nil {
+		t.Fatalf("GenerateX25519KeyPair: %v", err)
+	}
+	// Raw X25519 keys are 32 bytes => 43 base64url characters without padding.
+	if len(priv) != 43 || len(pub) != 43 || priv == pub {
+		t.Fatalf("unexpected key lengths: %d %d", len(priv), len(pub))
+	}
+	priv2, _, _ := GenerateX25519KeyPair()
+	if priv == priv2 {
+		t.Fatal("key pair not random")
+	}
+}
+
+func TestIfaceName(t *testing.T) {
+	cases := map[string]string{
+		"tun_abc123":     "svpabc123",
+		"tun_ABCDEF":     "svpabcdef",
+		"tun_1234567890": "svp12345678",
+		"tun_":           "svp00000000",
+		"tun___":         "svp00000000",
+	}
+	for in, want := range cases {
+		got := IfaceName(in)
+		if got != want {
+			t.Errorf("IfaceName(%q) = %q, want %q", in, got, want)
+		}
+		if len(got) > 15 || !strings.HasPrefix(got, "svp") {
+			t.Errorf("IfaceName(%q) = %q is not a valid Linux iface name", in, got)
+		}
+	}
+	// Real tunnel IDs from model.NewID stay within Linux's 15-char limit.
+	if got := IfaceName(model.NewID("tun")); len(got) > 15 {
+		t.Errorf("generated iface name too long: %q", got)
+	}
+}
+
+func TestDryRunApplyStatusStopAllEngines(t *testing.T) {
+	ctx := context.Background()
+	engines := []string{model.EngineGREFRP, model.EngineBackhaul, model.EngineXray, model.EngineGRELink}
+
+	for _, name := range engines {
+		for _, role := range []string{model.RoleHub, model.RoleNode} {
+			env := dryEnv(t, role)
+			mgr := NewManager(env)
+			e, ok := mgr.Engine(name)
+			if !ok {
+				t.Fatalf("engine %s not registered", name)
+			}
+			tun := baseTunnel(name)
+			if name == model.EngineBackhaul {
+				tun.EngineConfig = map[string]any{"transport": "wss"}
+			}
+			if name == model.EngineXray {
+				EnsureEngineDefaults(&tun)
+			}
+			in := sampleInput(tun)
+
+			msg, err := e.Apply(ctx, env, in)
+			if err != nil {
+				t.Fatalf("%s/%s Apply failed: %v", name, role, err)
+			}
+			if msg == "" {
+				t.Errorf("%s/%s Apply returned empty message", name, role)
+			}
+
+			// Config artifacts must be written with the expected contents.
+			cfgDir := filepath.Join(env.DataDir, "configs", tun.ID)
+			switch {
+			case name == model.EngineGREFRP && role == model.RoleHub:
+				expectFileContains(t, filepath.Join(cfgDir, "frps.toml"), "bindPort = 7100")
+			case name == model.EngineGREFRP && role == model.RoleNode:
+				expectFileContains(t, filepath.Join(cfgDir, "frpc.toml"), "serverAddr = \"10.210.0.1\"")
+			case name == model.EngineBackhaul && role == model.RoleHub:
+				expectFileContains(t, filepath.Join(cfgDir, "backhaul-hub.toml"), "transport = \"wss\"")
+				// Without an explicit target host the hub dials the foreign node's GRE IP.
+				expectFileContains(t, filepath.Join(cfgDir, "backhaul-hub.toml"), `ports = ["2022=10.210.0.2:22"]`)
+				for _, f := range []string{"backhaul.crt", "backhaul.key"} {
+					if _, err := os.Stat(filepath.Join(cfgDir, f)); err != nil {
+						t.Errorf("%s/%s: expected generated %s: %v", name, role, f, err)
+					}
+				}
+			case name == model.EngineBackhaul && role == model.RoleNode:
+				expectFileContains(t, filepath.Join(cfgDir, "backhaul-node.toml"), "remote_addr = \"10.210.0.1:7100\"")
+			case name == model.EngineXray && role == model.RoleNode:
+				expectFileContains(t, filepath.Join(cfgDir, "xray.json"), `"port": 10443`)
+				expectFileContains(t, filepath.Join(cfgDir, "xray.json"), `"listen": "10.210.0.2"`)
+			}
+
+			st, err := e.Status(ctx, env, in)
+			if err != nil {
+				t.Fatalf("%s/%s Status error: %v", name, role, err)
+			}
+			if !st.Active || st.State != model.StatusRunning {
+				t.Errorf("%s/%s expected running after apply, got %+v", name, role, st)
+			}
+			if st.CheckedAt.IsZero() {
+				t.Errorf("%s/%s status missing timestamp", name, role)
+			}
+
+			// Hub in-process relays must target the foreign GRE address.
+			if role == model.RoleHub && (name == model.EngineXray || name == model.EngineGRELink) {
+				component := "xray-relay"
+				if name == model.EngineGRELink {
+					component = "link-relay"
+				}
+				key := procKey(env, tun.ID, component)
+				if !env.Relays.Active(key) {
+					t.Errorf("%s/%s relay %s not active", name, role, key)
+				}
+				wantTarget := "10.210.0.2:" + strconv.Itoa(tun.TargetPort)
+				if got := env.Relays.Target(key); got != wantTarget {
+					t.Errorf("%s/%s relay target = %q, want %q", name, role, got, wantTarget)
+				}
+			}
+
+			// A dry-run helper process must be recorded for process-based engines.
+			if name != model.EngineGRELink && name != model.EngineXray || (name == model.EngineXray && role == model.RoleNode) {
+				component := "backhaul"
+				switch name {
+				case model.EngineGREFRP:
+					component = "frps"
+					if role == model.RoleNode {
+						component = "frpc"
+					}
+				case model.EngineXray:
+					component = "xray"
+				}
+				key := procKey(env, tun.ID, component)
+				if !env.Procs.Running(key) {
+					t.Errorf("%s/%s process %s not running after apply", name, role, key)
+				}
+				if _, err := os.Stat(env.Procs.LogPath(key)); err != nil {
+					t.Errorf("%s/%s log file missing: %v", name, role, err)
+				}
+			}
+
+			// Node-side Xray must not start the hub relay and vice versa.
+			if name == model.EngineXray && role == model.RoleNode && env.Relays.Active(procKey(env, tun.ID, "xray-relay")) {
+				t.Error("node should not create hub relay")
+			}
+			if name == model.EngineXray && role == model.RoleHub && env.Procs.Running(procKey(env, tun.ID, "xray")) {
+				t.Error("hub should not start xray process")
+			}
+
+			if err := e.Stop(ctx, env, in); err != nil {
+				t.Fatalf("%s/%s Stop failed: %v", name, role, err)
+			}
+			after, err := e.Status(ctx, env, in)
+			if err != nil {
+				t.Fatalf("%s/%s Status after stop: %v", name, role, err)
+			}
+			if after.Active || after.State != model.StatusStopped {
+				t.Errorf("%s/%s expected stopped after stop, got %+v", name, role, after)
+			}
+		}
+	}
+}
+
+func TestManagerApplyAndShutdown(t *testing.T) {
+	ctx := context.Background()
+	env := dryEnv(t, model.RoleHub)
+	env.Settings.PublicIP = "203.0.113.10"
+	mgr := NewManager(env)
+	infos := mgr.EngineInfos()
+	if len(infos) != 4 {
+		t.Fatalf("expected 4 engines, got %d", len(infos))
+	}
+	seen := map[string]bool{}
+	for _, info := range infos {
+		if info.Name == "" || info.Label == "" || len(info.Protocols) == 0 {
+			t.Errorf("incomplete engine info: %+v", info)
+		}
+		if !info.Ready {
+			t.Errorf("engine %s should be ready in dry-run: %s", info.Name, info.ReadyNote)
+		}
+		seen[info.Name] = true
+	}
+	for _, name := range []string{"gre-frp", "backhaul", "xray", "gre-link"} {
+		if !seen[name] {
+			t.Errorf("engine %s missing from EngineInfos", name)
+		}
+	}
+
+	tun := baseTunnel(model.EngineGRELink)
+	in := sampleInput(tun)
+	st, err := mgr.Apply(ctx, in)
+	if err != nil || !st.Active || st.State != model.StatusRunning {
+		t.Fatalf("manager apply: %+v %v", st, err)
+	}
+	if _, ok := mgr.LastStatus(tun.ID); !ok {
+		t.Fatal("LastStatus missing after apply")
+	}
+	// Unknown engine must fail cleanly.
+	bad := in
+	bad.Tunnel.Engine = "unknown"
+	if _, err := mgr.Apply(ctx, bad); err == nil {
+		t.Fatal("unknown engine accepted")
+	}
+	if st := mgr.Status(ctx, bad); st.State != model.StatusError {
+		t.Fatalf("expected error status for unknown engine, got %+v", st)
+	}
+	mgr.Shutdown()
+	if env.Relays.Active(procKey(env, tun.ID, "link-relay")) {
+		t.Fatal("Shutdown did not stop relays")
+	}
+}
+
+func expectFileContains(t *testing.T, path, want string) {
+	t.Helper()
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		t.Errorf("expected file %s: %v", path, err)
+		return
+	}
+	if !strings.Contains(string(raw), want) {
+		t.Errorf("file %s does not contain %q:\n%s", path, want, raw)
+	}
+}

@@ -1,0 +1,451 @@
+/* Tunnels page: list + create/edit form + lifecycle actions */
+(function () {
+  'use strict';
+  var S = window.SVP;
+  var P = S.pages;
+  var timer = null;
+
+  var ENGINE_HINTS = {
+    'gre-frp': 'GRE بین دو سرور + FRP (frps روی ایران، frpc روی خارج). پورت عمومی ایران به سرویس مقصد روی سرور خارج متصل می‌شود. مناسب اکثر سرویس‌های TCP/UDP.',
+    'backhaul': 'GRE + Backhaul (سرور روی ایران، کلاینت روی خارج). ترنسپورت‌های tcp، tcpmux، udp، ws، wss، wsmux و wssmux پشتیبانی می‌شوند.',
+    'xray': 'Xray VLESS + Reality روی سرور خارج و رله TCP داخلی روی سرور ایران. لینک vless:// برای اتصال کلاینت‌ها ساخته می‌شود.',
+    'gre-link': 'GRE خالص + رله TCP داخلی پنل روی ایران؛ بدون نیاز به باینری اضافه. سرویس مقصد باید روی سرور خارج (یا آدرس GRE آن) در دسترس باشد.'
+  };
+  var TRANSPORTS = ['tcp', 'tcpmux', 'udp', 'ws', 'wss', 'wsmux', 'wssmux'];
+
+  function engineHint(engine) {
+    var e = S.engineOf(engine);
+    var h = ENGINE_HINTS[engine] || '';
+    if (e && e.description) h = e.description + (h ? ' — ' + h : '');
+    return h;
+  }
+
+  function hubIP(t) {
+    return (S.state.overview && S.state.overview.panel && S.state.overview.panel.public_ip) || (t && t.hub_public_ip) || 'IP سرور ایران';
+  }
+
+  function routePart(k, v) {
+    return '<div class="route-part"><span class="k">' + S.esc(k) + '</span><span class="v">' + S.esc(v) + '</span></div>';
+  }
+
+  function tunnelCard(t) {
+    var engine = t.engine;
+    var node = S.nodeOf(t.node_id);
+    var nodeName = t.node_name || (node ? node.name : '—');
+    var nodeIp = node ? node.public_ip : '';
+    var xray = engine === 'xray';
+    var targetLabel = xray ? 'پورت VLESS روی خارج' : 'مقصد';
+    var targetVal = xray ? String(t.target_port || 10443) : ((t.target_host || (engine === 'gre-frp' ? '127.0.0.1' : 'IP GRE خارجی')) + ':' + (t.target_port || ''));
+    var engineText = S.engineLabel(engine);
+    if (engine === 'backhaul' && t.engine_config && t.engine_config.transport) engineText += ' · ' + t.engine_config.transport;
+
+    var route = '<div class="tunnel-route">' +
+      routePart('ورودی کاربران (ایران)', hubIP(t) + ':' + t.public_port) +
+      '<span class="route-sep">←</span>' +
+      routePart('موتور', engineText) +
+      '<span class="route-sep">←</span>' +
+      routePart('سرور خارج', nodeName + (nodeIp ? ' (' + nodeIp + ')' : '')) +
+      '<span class="route-sep">←</span>' +
+      routePart(targetLabel, targetVal) +
+      '</div>';
+
+    var greTxt = (t.gre_local_ip || t.gre_remote_ip) ? (t.gre_local_ip + ' ⇄ ' + t.gre_remote_ip) : '—';
+    var meta = '<div class="tunnel-meta">' +
+      '<span>GRE: <b>' + S.esc(greTxt) + '</b></span>' +
+      (t.hub_iface ? '<span>اینترفیس: <b>' + S.esc(t.hub_iface) + '</b></span>' : '<span>اینترفیس: <b>خودکار</b></span>') +
+      (t.control_port ? '<span>پورت کنترل: <b>' + S.esc(t.control_port) + '</b></span>' : '') +
+      '<span>پروتکل: <b>' + S.esc(String(t.protocol || 'tcp').toUpperCase()) + '</b></span>' +
+      '<span>آخرین بررسی: <b>' + (t.last_check ? S.timeAgo(t.last_check) : '—') + '</b></span>' +
+      (t.latency_ms ? '<span>تأخیر: <b>' + S.fmtMs(t.latency_ms) + '</b></span>' : '') +
+      (t.rx_bytes || t.tx_bytes ? '<span>ترافیک: <b>' + S.fmtBytes(t.rx_bytes) + ' / ' + S.fmtBytes(t.tx_bytes) + '</b></span>' : '') +
+      '</div>';
+
+    var flags = '';
+    if (!t.enabled) flags += '<span class="badge idle">غیرفعال</span>';
+    flags += '<span class="tag">' + S.esc(String(t.protocol || 'tcp').toUpperCase()) + '</span>';
+    if (t.auto_restart) flags += '<span class="tag">بازیابی خودکار</span>';
+
+    var clientLink = '';
+    if (t.client_link) {
+      clientLink = '<div class="tunnel-link"><span class="small nowrap">لینک اتصال کلاینت (VLESS):</span>' +
+        '<code title="' + S.esc(t.client_link) + '">' + S.esc(t.client_link) + '</code>' +
+        '<button type="button" class="copy-btn" data-copy="' + S.esc(t.client_link) + '">کپی</button></div>';
+    }
+
+    var actions = '';
+    if (t.enabled) {
+      actions += '<button type="button" class="btn btn-success btn-sm" data-action="apply" data-id="' + S.esc(t.id) + '">' + S.icon('play') + (t.status === 'running' ? ' اعمال مجدد' : ' راه‌اندازی') + '</button>';
+      actions += '<button type="button" class="btn btn-ghost btn-sm" data-action="restart" data-id="' + S.esc(t.id) + '">' + S.icon('restart') + ' ری‌استارت</button>';
+      if (t.status !== 'stopped') {
+        actions += '<button type="button" class="btn btn-ghost btn-sm" data-action="stop" data-id="' + S.esc(t.id) + '">' + S.icon('stop') + ' توقف</button>';
+      }
+    }
+    actions += '<button type="button" class="btn btn-ghost btn-sm" data-action="status" data-id="' + S.esc(t.id) + '">' + S.icon('refresh') + ' بررسی وضعیت</button>';
+    actions += '<button type="button" class="btn btn-ghost btn-sm" data-action="edit" data-id="' + S.esc(t.id) + '">' + S.icon('edit') + ' ویرایش</button>';
+    actions += '<button type="button" class="btn btn-danger btn-sm" data-action="delete" data-id="' + S.esc(t.id) + '">' + S.icon('trash') + ' حذف</button>';
+
+    return '<div class="card tunnel-card" data-tunnel="' + S.esc(t.id) + '">' +
+      '<div class="tunnel-head">' +
+      '<div class="tunnel-title"><strong>' + S.esc(t.name) + '</strong>' +
+      (t.enabled ? S.statusBadge(t.status) : '<span class="badge idle">غیرفعال</span>') +
+      '<span class="badge info">' + S.esc(S.engineLabel(engine)) + '</span>' + flags + '</div>' +
+      '<div class="node-actions">' + actions + '</div>' +
+      '</div>' +
+      route +
+      meta +
+      (t.status_message ? '<div class="tunnel-msg">پیام وضعیت: ' + S.esc(t.status_message) + '</div>' : '') +
+      clientLink +
+      '</div>';
+  }
+
+  function selectOptions(list, selected) {
+    return list.map(function (item) {
+      var v = item[0], label = item[1];
+      return '<option value="' + S.esc(v) + '"' + (String(v) === String(selected) ? ' selected' : '') + '>' + S.esc(label) + '</option>';
+    }).join('');
+  }
+
+  function tunnelFormHtml(t, nodes) {
+    var isEdit = !!(t && t.id);
+    t = t || {};
+    var engine = t.engine || (S.state.engines[0] ? S.state.engines[0].name : 'gre-frp');
+    var ec = t.engine_config || {};
+    var enabled = isEdit ? !!t.enabled : true;
+    var autoStart = isEdit ? !!t.auto_start : true;
+    var autoRestart = isEdit ? !!t.auto_restart : true;
+    var engineChoices = (S.state.engines.length ? S.state.engines : [{ name: 'gre-frp', label: 'GRE + FRP' }]).map(function (e) {
+      return [e.name, e.label || e.name];
+    });
+    var nodeChoices = nodes.map(function (n) {
+      return [n.id, n.name + ' — ' + n.public_ip + (n.online ? '' : ' (آفلاین)')];
+    });
+    var nodeSel = t.node_id || (nodes[0] ? nodes[0].id : '');
+    var transports = TRANSPORTS.map(function (x) { return [x, x]; });
+    var flows = [['xtls-rprx-vision', 'xtls-rprx-vision (پیشنهادی)'], ['none', 'بدون flow']];
+
+    var body = '<form id="tunnel-form" novalidate>' +
+      (nodes.length ? '' :
+        '<div class="form-note">هیچ سرور خارجی ثبت نشده است. ابتدا از بخش <a href="#/nodes" data-modal-close>سرورهای خارجی</a> یک نود اضافه کنید.</div>') +
+      '<div class="form-grid">' +
+      '<label class="field"><span>نام تونل *</span><input type="text" name="name" required maxlength="48" value="' + S.esc(t.name || '') + '" placeholder="مثلاً تونل اصلی آلمان"></label>' +
+      '<label class="field"><span>موتور تونل *</span><select name="engine"' + (isEdit ? ' disabled' : '') + '>' + selectOptions(engineChoices, engine) + '</select>' +
+      '<small class="hint" id="tf-engine-hint">' + S.esc(engineHint(engine)) + '</small>' + (isEdit ? '<small class="hint">موتور پس از ساخت قابل تغییر نیست؛ برای موتور دیگر تونل جدید بسازید.</small>' : '') + '</label>' +
+      '<label class="field"><span>سرور خارجی (خروجی) *</span><select name="node_id" required>' + (nodeChoices.length ? selectOptions(nodeChoices, nodeSel) : '<option value="">— سروری ثبت نشده —</option>') + '</select></label>' +
+      '<label class="field"><span>پروتکل تونل</span><select name="protocol"></select><small class="hint">Xray و GRE Link فقط TCP را پشتیبانی می‌کنند.</small></label>' +
+      '<label class="field"><span>پورت عمومی روی سرور ایران *</span><input type="number" name="public_port" min="1" max="65535" required value="' + S.esc(t.public_port || '') + '" placeholder="مثلاً 443 یا 2096"><small class="hint">کاربران به این پورت روی آی‌پی سرور ایران وصل می‌شوند.</small></label>' +
+      '<label class="field" id="tf-row-control"><span>پورت کنترل تونل (GRE)</span><input type="number" name="control_port" min="1" max="65535" value="' + S.esc(t.control_port || '') + '" placeholder="خالی = تخصیص خودکار از ۷۱۰۰"><small class="hint">فقط روی لینک GRE استفاده می‌شود و از اینترنت عمومی در دسترس نیست.</small></label>' +
+      '<label class="field" id="tf-row-targethost"><span>آدرس سرویس مقصد (روی سرور خارج)</span><input type="text" name="target_host" class="ltr" value="' + S.esc(t.target_host || '') + '" placeholder="127.0.0.1"><small class="hint" id="tf-hint-targethost"></small></label>' +
+      '<label class="field" id="tf-row-targetport"><span id="tf-lbl-targetport">پورت سرویس مقصد *</span><input type="number" name="target_port" min="1" max="65535" value="' + S.esc(t.target_port || '') + '" placeholder="مثلاً 443"><small class="hint" id="tf-hint-targetport"></small></label>' +
+      '<label class="field" id="tf-row-transport"><span>ترنسپورت Backhaul</span><select name="transport">' + selectOptions(transports, ec.transport || 'tcp') + '</select><small class="hint">برای ترنسپورت udp باید پروتکل تونل هم udp باشد.</small></label>' +
+      '<label class="field" id="tf-row-sni"><span>دامنه SNI (برای Reality)</span><input type="text" name="server_name" class="ltr" value="' + S.esc(ec.server_name || 'www.cloudflare.com') + '" placeholder="www.cloudflare.com"><small class="hint">دامنه‌ای که Reality خود را شبیه آن نشان می‌دهد؛ باید TLS 1.3 و HTTP/2 داشته باشد.</small></label>' +
+      '<label class="field" id="tf-row-flow"><span>Flow (برای Reality)</span><select name="flow">' + selectOptions(flows, (ec.flow === '' ? 'none' : (ec.flow || 'xtls-rprx-vision'))) + '</select></label>' +
+      '</div>' +
+      '<details class="acc mt-12" id="tf-advanced"' + (isEdit ? '' : '') + '><summary>تنظیمات پیشرفته GRE و کلید تونل</summary><div class="acc-body">' +
+      '<div class="form-grid">' +
+      '<label class="field"><span>نام اینترفیس GRE (اختیاری)</span><input type="text" name="hub_iface" class="ltr" maxlength="15" value="' + S.esc(t.hub_iface || '') + '" placeholder="خالی = خودکار (svp + شناسه)"><small class="hint">حروف کوچک انگلیسی، عدد و _ ؛ حداکثر ۱۵ کاراکتر.</small></label>' +
+      '<label class="field"><span>کلید GRE (اختیاری)</span><input type="number" name="gre_key" min="0" max="4294967295" value="' + S.esc(t.gre_key || '') + '" placeholder="خالی = بدون کلید یا ۰"><small class="hint">در صورت نیاز به کلید مشترک GRE بین دو سرور.</small></label>' +
+      '<label class="field"><span>آی‌پی GRE سرور ایران (اختیاری)</span><input type="text" name="gre_local_ip" class="ltr" value="' + S.esc(t.gre_local_ip || '') + '" placeholder="خالی = تخصیص خودکار /30"></label>' +
+      '<label class="field"><span>آی‌پی GRE سرور خارج (اختیاری)</span><input type="text" name="gre_remote_ip" class="ltr" value="' + S.esc(t.gre_remote_ip || '') + '" placeholder="خالی = تخصیص خودکار /30"></label>' +
+      '<label class="field full"><span>کلید مشترک تونل (Secret) (اختیاری)</span><input type="text" name="secret" class="ltr" autocomplete="off" value="" placeholder="' + (isEdit ? 'خالی = حفظ کلید فعلی' : 'خالی = تولید خودکار امن') + '"><small class="hint">در FRP و Backhaul به‌عنوان توکن احراز هویت دو طرف استفاده می‌شود (حداقل ۸ کاراکتر).</small></label>' +
+      '</div>' +
+      '<div class="row"><label class="check"><input type="checkbox" name="enabled"' + (enabled ? ' checked' : '') + '> تونل فعال است</label>' +
+      '<label class="check"><input type="checkbox" name="auto_start"' + (autoStart ? ' checked' : '') + '> راه‌اندازی خودکار هنگام شروع پنل / ساخت</label>' +
+      '<label class="check"><input type="checkbox" name="auto_restart"' + (autoRestart ? ' checked' : '') + '> بازیابی خودکار در صورت قطع شدن</label></div>' +
+      '</div></details>' +
+      '<div class="form-note mt-12">دو آی‌پی GRE اگر خالی بمانند به‌صورت خودکار از محدودهٔ <span class="mono">10.210.0.0/16</span> به شکل <span class="mono">/30</span> یکتا تخصیص داده می‌شوند. پورت کنترل نیز در صورت خالی بودن از ۷۱۰۰ به بعد انتخاب می‌شود.</div>' +
+      '<div class="form-error mt-12" id="tf-error" hidden></div>' +
+      '<div class="modal-foot">' +
+      '<button type="button" class="btn btn-ghost" data-modal-close>انصراف</button>' +
+      '<button type="submit" class="btn btn-primary" id="tf-submit">' + (isEdit ? 'ذخیره و اعمال تغییرات' : 'ساخت و راه‌اندازی تونل') + '</button>' +
+      '</div></form>';
+    return body;
+  }
+
+  function openTunnelForm(existing, nodes, onDone) {
+    if (!nodes.length) {
+      S.toast('ابتدا یک سرور خارجی اضافه کنید.', 'warn');
+      S.navigate('nodes');
+      return;
+    }
+    var isEdit = !!(existing && existing.id);
+    S.modal({
+      title: isEdit ? 'ویرایش تونل — ' + existing.name : 'ساخت تونل جدید',
+      wide: true,
+      body: tunnelFormHtml(existing, nodes),
+      onMount: function (body) {
+        var form = body.querySelector('#tunnel-form');
+        var errBox = body.querySelector('#tf-error');
+        var submit = body.querySelector('#tf-submit');
+        var engineSel = form.querySelector('select[name="engine"]');
+        var protoSel = form.querySelector('select[name="protocol"]');
+        var transportSel = form.querySelector('select[name="transport"]');
+        var targetHost = form.querySelector('input[name="target_host"]');
+        var targetPort = form.querySelector('input[name="target_port"]');
+        var lastEngine = engineSel.value;
+
+        function allowedProtocols(engine) {
+          return (engine === 'xray' || engine === 'gre-link') ? ['tcp'] : ['tcp', 'udp'];
+        }
+
+        function defaultsFor(engine) {
+          if (engine === 'gre-frp') return { host: '127.0.0.1', port: '' };
+          if (engine === 'xray') return { host: '', port: '10443' };
+          return { host: '', port: '' };
+        }
+
+        function currentValues() {
+          return {
+            protocol: protoSel.value || 'tcp',
+            target_host: targetHost.value,
+            target_port: targetPort.value,
+            transport: transportSel.value
+          };
+        }
+
+        function syncEngine(resetDefaults) {
+          var engine = engineSel.value;
+          var cur = currentValues();
+          var eps = allowedProtocols(engine);
+          var curProto = eps.indexOf(cur.protocol) >= 0 ? cur.protocol : 'tcp';
+          protoSel.innerHTML = eps.map(function (p) {
+            return '<option value="' + p + '"' + (p === curProto ? ' selected' : '') + '>' + p.toUpperCase() + '</option>';
+          }).join('');
+
+          var show = function (id, on) { var el = form.querySelector('#' + id); if (el) el.style.display = on ? '' : 'none'; };
+          show('tf-row-transport', engine === 'backhaul');
+          show('tf-row-sni', engine === 'xray');
+          show('tf-row-flow', engine === 'xray');
+          show('tf-row-control', engine === 'gre-frp' || engine === 'backhaul');
+          show('tf-row-targethost', engine !== 'xray');
+          form.querySelector('#tf-engine-hint').textContent = engineHint(engine);
+
+          var lbl = form.querySelector('#tf-lbl-targetport');
+          var hintPort = form.querySelector('#tf-hint-targetport');
+          var hintHost = form.querySelector('#tf-hint-targethost');
+          if (engine === 'xray') {
+            lbl.textContent = 'پورت ورودی VLESS روی سرور خارج *';
+            hintPort.textContent = 'Xray روی این پورت و فقط روی آی‌پی GRE سرور خارج گوش می‌دهد (پیش‌فرض 10443).';
+          } else {
+            lbl.textContent = 'پورت سرویس مقصد روی سرور خارج *';
+            hintPort.textContent = 'سرویسی که روی سرور خارج اجرا است (مثلاً xray/sing-box یا پنل) روی این پورت گوش می‌دهد.';
+          }
+          if (hintHost) {
+            if (engine === 'gre-frp') hintHost.textContent = 'frpc روی خود سرور خارج اجرا می‌شود؛ معمولاً 127.0.0.1 کافی است.';
+            else if (engine === 'backhaul') hintHost.textContent = 'خالی = آی‌پی GRE سرور خارج؛ سرویس مقصد باید روی 0.0.0.0 یا آی‌پی GRE گوش دهد.';
+            else hintHost.textContent = 'خالی = آی‌پی GRE سرور خارج؛ می‌توانید هر آدرس قابل دسترس از طریق GRE را وارد کنید.';
+          }
+          if (transportSel) transportSel.disabled = (engine !== 'backhaul');
+          var tr = transportSel ? transportSel.value : 'tcp';
+          if (engine === 'backhaul' && tr === 'udp' && protoSel.value !== 'udp') protoSel.value = 'udp';
+
+          if (resetDefaults) {
+            var prev = defaultsFor(lastEngine);
+            var next = defaultsFor(engine);
+            var keepHost = cur.target_host && cur.target_host !== prev.host && engine !== 'xray';
+            var keepPort = cur.target_port && cur.target_port !== prev.port;
+            targetHost.value = keepHost ? cur.target_host : next.host;
+            targetPort.value = keepPort ? cur.target_port : next.port;
+          }
+          lastEngine = engine;
+        }
+
+        if (isEdit) {
+          // keep the saved values; protocol list must still match the engine
+          var eps0 = allowedProtocols(engineSel.value);
+          var savedProto = existing.protocol || 'tcp';
+          protoSel.innerHTML = eps0.map(function (p) {
+            return '<option value="' + p + '"' + (p === savedProto ? ' selected' : '') + '>' + p.toUpperCase() + '</option>';
+          }).join('');
+          syncEngine(false);
+        } else {
+          syncEngine(true);
+        }
+        engineSel.addEventListener('change', function () { syncEngine(true); });
+        if (protoSel) protoSel.addEventListener('change', function () {
+          if (engineSel.value === 'backhaul' && transportSel && transportSel.value === 'udp' && protoSel.value !== 'udp') {
+            protoSel.value = 'udp';
+          }
+        });
+        if (transportSel) transportSel.addEventListener('change', function () {
+          if (transportSel.value === 'udp' && protoSel.value !== 'udp') protoSel.value = 'udp';
+        });
+
+        form.addEventListener('submit', function (ev) {
+          ev.preventDefault();
+          errBox.hidden = true;
+          var fd = new FormData(form);
+          var engine = isEdit ? existing.engine : engineSel.value;
+          var num = function (name) { var v = String(fd.get(name) || '').trim(); if (!v) return 0; var n = parseInt(v, 10); return isFinite(n) ? n : 0; };
+          var payload = {
+            name: String(fd.get('name') || '').trim(),
+            node_id: String(fd.get('node_id') || ''),
+            engine: engine,
+            protocol: String(fd.get('protocol') || 'tcp'),
+            enabled: !!form.querySelector('input[name="enabled"]').checked,
+            auto_start: !!form.querySelector('input[name="auto_start"]').checked,
+            auto_restart: !!form.querySelector('input[name="auto_restart"]').checked,
+            public_port: num('public_port'),
+            target_host: String(fd.get('target_host') || '').trim(),
+            target_port: num('target_port'),
+            control_port: num('control_port'),
+            hub_iface: String(fd.get('hub_iface') || '').trim().toLowerCase(),
+            gre_local_ip: String(fd.get('gre_local_ip') || '').trim(),
+            gre_remote_ip: String(fd.get('gre_remote_ip') || '').trim(),
+            gre_key: num('gre_key'),
+            secret: String(fd.get('secret') || '').trim()
+          };
+          if (engine === 'backhaul') {
+            payload.engine_config = { transport: transportSel ? transportSel.value : 'tcp' };
+          } else if (engine === 'xray') {
+            payload.engine_config = {
+              server_name: String(fd.get('server_name') || '').trim(),
+              flow: String(fd.get('flow') || '')
+            };
+          }
+          if (!payload.name) { errBox.textContent = 'نام تونل را وارد کنید.'; errBox.hidden = false; return; }
+          if (!payload.node_id) { errBox.textContent = 'سرور خارجی را انتخاب کنید.'; errBox.hidden = false; return; }
+          if (!(payload.public_port >= 1 && payload.public_port <= 65535)) { errBox.textContent = 'پورت عمومی باید بین ۱ تا ۶۵۵۳۵ باشد.'; errBox.hidden = false; return; }
+          if (engine !== 'xray' && !(payload.target_port >= 1 && payload.target_port <= 65535)) { errBox.textContent = 'پورت سرویس مقصد را وارد کنید.'; errBox.hidden = false; return; }
+          if (engine === 'backhaul' && payload.engine_config.transport === 'udp' && payload.protocol !== 'udp') { errBox.textContent = 'برای ترنسپورت udp باید پروتکل تونل udp باشد.'; errBox.hidden = false; return; }
+
+          S.busy(submit, true, isEdit ? 'در حال ذخیره و اعمال…' : 'در حال ساخت و راه‌اندازی…');
+          var req = isEdit
+            ? S.api('/tunnels/' + encodeURIComponent(existing.id), { method: 'PUT', body: payload })
+            : S.api('/tunnels', { method: 'POST', body: payload });
+          req.then(function (res) {
+            S.closeModal();
+            if (onDone) onDone(res);
+          }, function (e) {
+            S.busy(submit, false);
+            errBox.textContent = e.message || 'ذخیره ناموفق بود';
+            errBox.hidden = false;
+            try { errBox.scrollIntoView({ block: 'nearest' }); } catch (err) { /* ignore */ }
+          });
+        });
+      }
+    });
+  }
+
+  function reportApply(res, warnings) {
+    if (warnings && warnings.length) {
+      warnings.forEach(function (w) { S.toast('هشدار: ' + w, 'warn', 8000); });
+    }
+    if (!res) return;
+    if (res.ok) {
+      S.toast(res.message || 'عملیات با موفقیت انجام شد.', 'ok');
+    } else {
+      S.toast(res.message || res.error || 'عملیات ناموفق بود.', 'err', 10000);
+    }
+  }
+
+  P.tunnels = {
+    render: function (root) {
+      var alive = true;
+      var tunnels = [];
+      var nodes = [];
+
+      function draw() {
+        var head = S.pageHead('تونل‌ها', 'هر تونل پورت عمومی سرور ایران را از طریق GRE به سرویس مقصد روی سرور خارج متصل می‌کند؛ آپلود از ایران وارد و دانلود از سرور خارج انجام می‌شود.',
+          '<button type="button" class="btn btn-primary" data-action="new">' + S.icon('plus') + ' تونل جدید</button>');
+        var body;
+        if (!tunnels.length) {
+          body = '<div class="empty"><strong>هنوز تونلی ساخته نشده است</strong>' +
+            '<p>ابتدا مطمئن شوید یک سرور خارجی آنلاین دارید و آی‌پی عمومی سرور ایران در تنظیمات ثبت شده است. سپس اولین تونل را بسازید.</p>' +
+            '<button type="button" class="btn btn-primary" data-action="new">' + S.icon('plus') + ' ساخت اولین تونل</button></div>';
+        } else {
+          body = '<div class="stack">' + tunnels.map(tunnelCard).join('') + '</div>';
+        }
+        root.innerHTML = head + S.dryBanner() + body;
+      }
+
+      function load(showLoading) {
+        if (showLoading) root.innerHTML = S.loadingHtml();
+        return Promise.all([S.fetchTunnels(), S.fetchNodes(), S.fetchEngines().catch(function () { return S.state.engines; })]).then(function (res) {
+          if (!alive) return;
+          tunnels = res[0];
+          nodes = res[1];
+          draw();
+        }, function (e) {
+          if (!alive) return;
+          root.innerHTML = S.pageHead('تونل‌ها', '') + S.errorBanner(e.message || 'بارگذاری تونل‌ها ناموفق بود', 'tun-retry');
+          var b = document.getElementById('tun-retry');
+          if (b) b.addEventListener('click', function () { load(true); });
+        });
+      }
+
+      root.onclick = function (ev) {
+        var t = ev.target;
+        if (!t || !t.closest) return;
+        var btn = t.closest('[data-action]');
+        if (!btn) return;
+        var action = btn.getAttribute('data-action');
+        var id = btn.getAttribute('data-id');
+        if (action === 'new') {
+          openTunnelForm(null, nodes, function (res) {
+            reportApply(res && res.apply, null);
+            load(false);
+          });
+          return;
+        }
+        var tunnel = null;
+        for (var i = 0; i < tunnels.length; i++) { if (tunnels[i].id === id) { tunnel = tunnels[i]; break; } }
+        if (!tunnel) return;
+        if (action === 'edit') {
+          openTunnelForm(tunnel, nodes, function (res) {
+            reportApply(res && res.apply, res && res.warnings);
+            load(false);
+          });
+        } else if (action === 'delete') {
+          S.confirmDlg({
+            title: 'حذف تونل',
+            message: 'تونل «' + tunnel.name + '» حذف شود؟ در صورت فعال بودن، ابتدا روی هر دو سرور متوقف می‌شود. تنظیمات GRE و پورت آزاد خواهند شد.',
+            ok: 'حذف تونل',
+            danger: true
+          }).then(function (yes) {
+            if (!yes) return;
+            S.api('/tunnels/' + encodeURIComponent(id), { method: 'DELETE' }).then(function (res) {
+              if (res.warnings && res.warnings.length) res.warnings.forEach(function (w) { S.toast('هشدار: ' + w, 'warn', 7000); });
+              S.toast('تونل حذف شد.', 'ok');
+              load(false);
+            }, function (e) { S.toast(e.message || 'حذف ناموفق بود', 'err'); });
+          });
+        } else if (action === 'apply' || action === 'restart' || action === 'stop' || action === 'status') {
+          var labels = { apply: 'در حال راه‌اندازی…', restart: 'در حال ری‌استارت…', stop: 'در حال توقف…', status: 'در حال بررسی…' };
+          S.busy(btn, true, labels[action]);
+          S.api('/tunnels/' + encodeURIComponent(id) + '/' + action, { method: 'POST', body: {} }).then(function (res) {
+            if (action === 'stop') {
+              if (res.warnings && res.warnings.length) res.warnings.forEach(function (w) { S.toast('هشدار: ' + w, 'warn', 8000); });
+              S.toast((res.warnings && res.warnings.length) ? 'توقف با هشدار انجام شد.' : 'تونل متوقف شد.', (res.warnings && res.warnings.length) ? 'warn' : 'ok');
+            } else if (action === 'status') {
+              var ap = res.apply || {};
+              S.toast(ap.message || (ap.ok ? 'تونل فعال است.' : 'وضعیت نامشخص'), ap.ok ? 'ok' : 'warn', 7000);
+            } else {
+              reportApply(res.apply, res.warnings);
+            }
+            load(false);
+          }, function (e) {
+            S.busy(btn, false);
+            S.toast(e.message || 'عملیات ناموفق بود', 'err', 9000);
+            load(false);
+          });
+        }
+      };
+
+      load(true);
+      S.currentRefresh = function () { return load(false); };
+      timer = setInterval(function () {
+        if (document.hidden) return;
+        var modalRoot = document.getElementById('modal-root');
+        if (modalRoot && modalRoot.children.length) return;
+        load(false);
+      }, 15000);
+
+      this.destroy = function () {
+        alive = false;
+        if (timer) clearInterval(timer);
+        timer = null;
+        root.onclick = null;
+      };
+    }
+  };
+})();

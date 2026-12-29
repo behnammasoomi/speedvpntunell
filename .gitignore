@@ -1,0 +1,22 @@
+# Build outputs
+/dist/
+/speedvpntunell
+/speedvpntunell.exe
+*.exe
+*.test
+*.out
+
+# Local runtime data (panel state, configs, logs, backups, credentials)
+/data/
+*.svpnbk
+setup-code.txt
+initial-credentials.txt
+state.json
+
+# Editor / OS noise
+.idea/
+.vscode/
+*.swp
+*~
+.DS_Store
+Thumbs.db

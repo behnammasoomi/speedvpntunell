@@ -1,0 +1,33 @@
+<!doctype html>
+<html lang="fa" dir="rtl">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="svp-base" content="{{.Base}}">
+  <meta name="svp-csrf" content="{{.CSRF}}">
+  <meta name="svp-user" content="{{.User}}">
+  <meta name="svp-version" content="{{.Version}}">
+  <title>{{.Product}}</title>
+  <link rel="icon" type="image/svg+xml" href="{{.Base}}/static/favicon.svg">
+  <link rel="stylesheet" href="{{.Base}}/static/app.css">
+  <script src="{{.Base}}/static/app.js" defer></script>
+  <script src="{{.Base}}/static/page-dashboard.js" defer></script>
+  <script src="{{.Base}}/static/page-nodes.js" defer></script>
+  <script src="{{.Base}}/static/page-tunnels.js" defer></script>
+  <script src="{{.Base}}/static/page-tools.js" defer></script>
+  <script src="{{.Base}}/static/page-logs.js" defer></script>
+  <script src="{{.Base}}/static/page-settings.js" defer></script>
+  <script src="{{.Base}}/static/page-help.js" defer></script>
+</head>
+<body>
+  <div id="app" class="app-shell">
+    <div class="boot-screen">
+      <div class="spinner"></div>
+      <p>در حال بارگذاری پنل…</p>
+    </div>
+  </div>
+  <noscript>
+    <div class="noscript">برای استفاده از پنل، جاوااسکریپت مرورگر را فعال کنید.</div>
+  </noscript>
+</body>
+</html>
