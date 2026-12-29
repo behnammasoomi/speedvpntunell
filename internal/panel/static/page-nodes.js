@@ -42,7 +42,13 @@
         (m.os ? S.esc(m.os + '/' + (m.arch || '')) + ' • ' : '') +
         (m.num_cpu ? S.fa(m.num_cpu) + ' هسته • ' : '') +
         'بار: ' + S.fmtNum(m.load1, 2) + ' • آپ‌تایم: ' + S.esc(S.fmtUptime(m.uptime_sec)) +
-        ' • ترافیک زنده: ↓ ' + S.fmtRate(m.rx_rate) + ' / ↑ ' + S.fmtRate(m.tx_rate) +
+        '</div>' +
+        '<div class="traffic-strip">' +
+        '<span>دریافت زنده: <b>↓ ' + S.esc(S.fmtRate(m.rx_rate)) + '</b></span>' +
+        '<span>ارسال زنده: <b>↑ ' + S.esc(S.fmtRate(m.tx_rate)) + '</b></span>' +
+        '<span>کل دریافت (RX): <b>' + S.esc(S.fmtBytes(m.rx_bytes)) + '</b></span>' +
+        '<span>کل ارسال (TX): <b>' + S.esc(S.fmtBytes(m.tx_bytes)) + '</b></span>' +
+        '<span class="faint">از زمان روشن شدن سرور • دانلود سرور = دریافت، آپلود سرور = ارسال</span>' +
         '</div>';
     }
 
