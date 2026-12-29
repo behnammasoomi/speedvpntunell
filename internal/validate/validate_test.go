@@ -59,7 +59,7 @@ func TestPort(t *testing.T) {
 }
 
 func TestIface(t *testing.T) {
-	for _, s := range []string{"svp0a1b2c3", "gre0", "a1", "tun_12345678901"} {
+	for _, s := range []string{"svp0a1b2c3", "svpabc123", "a1", "tun_12345678901"} {
 		if err := Iface(s); err != nil {
 			t.Errorf("Iface(%q) unexpected error: %v", s, err)
 		}
@@ -68,6 +68,18 @@ func TestIface(t *testing.T) {
 		if err := Iface(s); err == nil {
 			t.Errorf("Iface(%q) expected error", s)
 		}
+	}
+	// Kernel fallback devices are reserved and can never be created as tunnels.
+	for _, s := range []string{"gre0", "gretap0", "erspan0", "tunl0", "sit0", "ip6tnl0", "ip6gre0", "lo"} {
+		if err := Iface(s); err == nil {
+			t.Errorf("Iface(%q) accepted reserved kernel name", s)
+		}
+		if !ReservedIface(s) {
+			t.Errorf("ReservedIface(%q) = false", s)
+		}
+	}
+	if ReservedIface("svpabc123") {
+		t.Error("ReservedIface rejected a normal tunnel name")
 	}
 }
 

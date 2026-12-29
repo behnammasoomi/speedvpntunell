@@ -52,7 +52,11 @@ func EnsureGRE(ctx context.Context, env Env, iface, localPublicIP, remotePublicI
 	if key > 0 {
 		addArgs = append(addArgs, "key", strconv.Itoa(key))
 	}
-	if _, err := env.Runner.Run(ctx, 10*time.Second, "ip", addArgs...); err != nil {
+	out, err := env.Runner.Run(ctx, 10*time.Second, "ip", addArgs...)
+	if err != nil {
+		if strings.Contains(strings.ToLower(out+" "+err.Error()), "file exists") {
+			return fmt.Errorf("create GRE interface: another GRE tunnel with the same local/remote IP and GRE key %d (0 = no key) already exists on this server; each tunnel to the same server needs its own GRE key: %w", key, err)
+		}
 		return fmt.Errorf("create GRE interface: %w", err)
 	}
 	if _, err := env.Runner.Run(ctx, 8*time.Second, "ip", "addr", "add", localGreIP+"/30", "dev", iface); err != nil {

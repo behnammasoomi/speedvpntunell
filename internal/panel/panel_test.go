@@ -1174,3 +1174,125 @@ func TestPanelFullFlow(t *testing.T) {
 		t.Fatalf("expected empty state at the end: %+v", counts)
 	}
 }
+
+// TestPanelGREKeyPerServer verifies that tunnels sharing a foreign server get
+// distinct GRE keys. The Linux GRE driver keys tunnels by (local IP, remote IP,
+// GRE key) and refuses a second interface with the same tuple ("File exists"),
+// so a blank key on another tunnel to the same node must not stay 0.
+func TestPanelGREKeyPerServer(t *testing.T) {
+	p := newTestPanel(t, true)
+	expectStatus(t, "login", p.login(testAdminUser, testAdminPass, ""), http.StatusOK)
+
+	newNode := func(name, ip string) string {
+		t.Helper()
+		resp := p.request(http.MethodPost, "/panel/api/nodes", map[string]any{
+			"name": name, "public_ip": ip, "agent_url": "https://127.0.0.1:1",
+		})
+		expectStatus(t, "create node "+name, resp, http.StatusCreated)
+		return resp.obj(t)["node"].(map[string]any)["id"].(string)
+	}
+	node1 := newNode("Germany", "198.51.100.20")
+	node2 := newNode("France", "198.51.100.21")
+
+	create := func(body map[string]any) apiResp {
+		t.Helper()
+		req := map[string]any{
+			"engine": "gre-frp", "protocol": "tcp", "target_port": 22,
+			"auto_start": false, "enabled": true,
+		}
+		for k, v := range body {
+			req[k] = v
+		}
+		return p.request(http.MethodPost, "/panel/api/tunnels", req)
+	}
+	greKey := func(m map[string]any) int {
+		if v, ok := m["gre_key"].(float64); ok {
+			return int(v)
+		}
+		return 0
+	}
+	tunKey := func(resp apiResp) int {
+		t.Helper()
+		return greKey(resp.obj(t)["tunnel"].(map[string]any))
+	}
+
+	// First tunnel to node1 keeps key 0 (no GRE key).
+	resp := create(map[string]any{"name": "T1", "node_id": node1, "public_port": 3001})
+	expectStatus(t, "create T1", resp, http.StatusCreated)
+	t1 := resp.obj(t)["tunnel"].(map[string]any)
+	t1ID := t1["id"].(string)
+	if greKey(t1) != 0 {
+		t.Fatalf("first tunnel gre_key = %d, want 0", greKey(t1))
+	}
+
+	// Second and third tunnels to the same node automatically get free keys.
+	resp = create(map[string]any{"name": "T2", "node_id": node1, "public_port": 3002})
+	expectStatus(t, "create T2", resp, http.StatusCreated)
+	t2 := resp.obj(t)["tunnel"].(map[string]any)
+	t2ID := t2["id"].(string)
+	if greKey(t2) != 1 {
+		t.Fatalf("second tunnel gre_key = %d, want 1", greKey(t2))
+	}
+	resp = create(map[string]any{"name": "T3", "node_id": node1, "public_port": 3003})
+	expectStatus(t, "create T3", resp, http.StatusCreated)
+	if k := tunKey(resp); k != 2 {
+		t.Fatalf("third tunnel gre_key = %d, want 2", k)
+	}
+
+	// Explicit duplicate key on the same foreign server is rejected clearly.
+	resp = create(map[string]any{"name": "T4", "node_id": node1, "public_port": 3004, "gre_key": 1})
+	expectStatus(t, "duplicate gre key", resp, http.StatusBadRequest)
+	expectErrMsg(t, "duplicate gre key", resp, "کلید GRE 1")
+
+	// Explicit unique key is kept.
+	resp = create(map[string]any{"name": "T5", "node_id": node1, "public_port": 3005, "gre_key": 42})
+	expectStatus(t, "explicit gre key", resp, http.StatusCreated)
+	if k := tunKey(resp); k != 42 {
+		t.Fatalf("explicit gre_key = %d, want 42", k)
+	}
+
+	// A different node has different public endpoints, so the same explicit key
+	// is allowed and a blank key stays 0.
+	resp = create(map[string]any{"name": "T6", "node_id": node2, "public_port": 3006, "gre_key": 42})
+	expectStatus(t, "other node explicit key", resp, http.StatusCreated)
+	resp = create(map[string]any{"name": "T7", "node_id": node2, "public_port": 3007})
+	expectStatus(t, "other node blank key", resp, http.StatusCreated)
+	if k := tunKey(resp); k != 0 {
+		t.Fatalf("other node blank gre_key = %d, want 0", k)
+	}
+
+	// Editing the first tunnel (key 0) keeps 0 because no sibling uses key 0.
+	update := func(id string, body map[string]any) apiResp {
+		t.Helper()
+		req := map[string]any{
+			"engine": "gre-frp", "protocol": "tcp", "target_port": 22,
+			"auto_start": false, "enabled": true,
+		}
+		for k, v := range body {
+			req[k] = v
+		}
+		return p.request(http.MethodPut, "/panel/api/tunnels/"+id, req)
+	}
+	resp = update(t1ID, map[string]any{"name": "T1 renamed", "node_id": node1, "public_port": 3001})
+	expectStatus(t, "update T1", resp, http.StatusOK)
+	if k := tunKey(resp); k != 0 {
+		t.Fatalf("updated T1 gre_key = %d, want 0", k)
+	}
+
+	// Legacy state: two tunnels on the same node saved with key 0 (the broken
+	// setup that caused "File exists"). Saving T2 with a blank key must pick a
+	// free key now that sibling T1 still holds key 0.
+	if _, ok := p.store.UpdateTunnel(t2ID, func(tun *model.Tunnel) { tun.GreKey = 0 }); !ok {
+		t.Fatal("seed legacy gre_key: tunnel not found")
+	}
+	resp = update(t2ID, map[string]any{"name": "T2 healed", "node_id": node1, "public_port": 3002})
+	expectStatus(t, "update T2 legacy", resp, http.StatusOK)
+	if k := tunKey(resp); k != 1 {
+		t.Fatalf("healed T2 gre_key = %d, want 1", k)
+	}
+
+	// Reserved kernel names are refused as manual interface names.
+	resp = create(map[string]any{"name": "T8", "node_id": node1, "public_port": 3008, "hub_iface": "gre0"})
+	expectStatus(t, "reserved iface", resp, http.StatusBadRequest)
+	expectErrMsg(t, "reserved iface", resp, "رزرو")
+}
