@@ -58,8 +58,22 @@
       '<span>پروتکل: <b>' + S.esc(String(t.protocol || 'tcp').toUpperCase()) + '</b></span>' +
       '<span>آخرین بررسی: <b>' + (t.last_check ? S.timeAgo(t.last_check) : '—') + '</b></span>' +
       (t.latency_ms ? '<span>تأخیر: <b>' + S.fmtMs(t.latency_ms) + '</b></span>' : '') +
-      (t.rx_bytes || t.tx_bytes ? '<span>ترافیک: <b>' + S.fmtBytes(t.rx_bytes) + ' / ' + S.fmtBytes(t.tx_bytes) + '</b></span>' : '') +
+      (t.rx_bytes || t.tx_bytes ? '<span>ترافیک تونل (GRE) — دریافت: <b>' + S.esc(S.fmtBytes(t.rx_bytes)) + '</b> • ارسال: <b>' + S.esc(S.fmtBytes(t.tx_bytes)) + '</b></span>' : '') +
       '</div>';
+
+    var nodeMetrics = (node && node.metrics) || {};
+    var nodeTraffic = '';
+    if (node) {
+      var nodeHasMetrics = !!(nodeMetrics.hostname || nodeMetrics.timestamp);
+      nodeTraffic = '<div class="traffic-strip">' +
+        '<span>ترافیک سرور خارج (' + S.esc(node.name) + '):</span>' +
+        (nodeHasMetrics
+          ? '<span>دریافت: <b>' + S.esc(S.fmtBytes(nodeMetrics.rx_bytes)) + '</b> <small class="faint">↓ ' + S.esc(S.fmtRate(nodeMetrics.rx_rate)) + '</small></span>' +
+            '<span>ارسال: <b>' + S.esc(S.fmtBytes(nodeMetrics.tx_bytes)) + '</b> <small class="faint">↑ ' + S.esc(S.fmtRate(nodeMetrics.tx_rate)) + '</small></span>' +
+            '<span class="faint">دانلود سرور = دریافت (RX) • ' + (node.online ? 'از زمان روشن شدن سرور' : 'آخرین مقدار — سرور آفلاین') + '</span>'
+          : '<span class="faint">' + (node.online ? 'در انتظار گزارش ترافیک از عامل' : 'سرور خارج آفلاین است') + '</span>') +
+        '</div>';
+    }
 
     var flags = '';
     if (!t.enabled) flags += '<span class="badge idle">غیرفعال</span>';
@@ -94,6 +108,7 @@
       '</div>' +
       route +
       meta +
+      nodeTraffic +
       (t.status_message ? '<div class="tunnel-msg">پیام وضعیت: ' + S.esc(t.status_message) + '</div>' : '') +
       clientLink +
       '</div>';

@@ -84,7 +84,12 @@
     var rows = list.slice(0, 6).map(function (n) {
       var m = n.metrics || {};
       var mem = S.pct(m.mem_used, m.mem_total);
-      return '<tr><td><b>' + S.esc(n.name) + '</b><div class="small muted mono">' + S.esc(n.public_ip) + '</div></td>' +
+      var hasMetrics = !!(m.hostname || m.timestamp);
+      var traffic = hasMetrics
+        ? '<div class="small muted">دریافت: <b>' + S.esc(S.fmtBytes(m.rx_bytes)) + '</b> • ارسال: <b>' + S.esc(S.fmtBytes(m.tx_bytes)) + '</b></div>' +
+          '<div class="small faint">زنده: ↓ ' + S.esc(S.fmtRate(m.rx_rate)) + ' / ↑ ' + S.esc(S.fmtRate(m.tx_rate)) + (n.online ? '' : ' • آخرین مقدار') + '</div>'
+        : '<div class="small faint">ترافیک: —</div>';
+      return '<tr><td><b>' + S.esc(n.name) + '</b><div class="small muted mono">' + S.esc(n.public_ip) + '</div>' + traffic + '</td>' +
         '<td>' + (n.enabled ? (n.online ? '<span class="badge ok">آنلاین</span>' : '<span class="badge err">آفلاین</span>') : '<span class="badge idle">غیرفعال</span>') + '</td>' +
         '<td>' + S.fmtMs(n.latency_ms) + '</td>' +
         '<td><div class="meter ' + S.meterClass(mem) + '" title="حافظه"><i style="width:' + mem.toFixed(1) + '%"></i></div></td>' +
@@ -134,9 +139,10 @@
       statCard('سرورهای خارجی آنلاین', S.fa(online) + ' <small>از ' + S.fa(totalN) + '</small>',
         totalN ? (online === totalN ? '<span class="badge ok">همه در دسترس</span>' : '<span class="badge warn">' + S.fa(totalN - online) + ' آفلاین</span>') : '<span class="muted">سروری ثبت نشده</span>',
         'nodes', 'violet') +
-      statCard('ترافیک زنده سرور ایران',
-        '<span class="badge info">آپلود</span> ' + S.esc(S.fmtRate(m.rx_rate)) + ' &nbsp; <span class="badge ok">دانلود</span> ' + S.esc(S.fmtRate(m.tx_rate)),
-        'کل ارسال: ' + S.esc(S.fmtBytes(m.tx_bytes)) + ' • کل دریافت: ' + S.esc(S.fmtBytes(m.rx_bytes)),
+      statCard('ترافیک سرور ایران',
+        '<span class="badge info">دریافت</span> ' + S.esc(S.fmtBytes(m.rx_bytes)) + ' &nbsp; <span class="badge ok">ارسال</span> ' + S.esc(S.fmtBytes(m.tx_bytes)),
+        'زنده: دریافت ' + S.esc(S.fmtRate(m.rx_rate)) + ' • ارسال ' + S.esc(S.fmtRate(m.tx_rate)) +
+        '<span class="faint" style="width:100%;font-size:11px">کل از زمان روشن شدن سرور • دانلود سرور = دریافت (RX) • آپلود سرور = ارسال (TX)</span>',
         'path', 'green') +
       statCard('منابع سرور ایران', 'CPU ' + S.fa(Math.round(Number(m.cpu_percent || 0))) + '٪',
         '<div style="width:100%">' +
