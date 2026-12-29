@@ -3,6 +3,7 @@ package tunnel
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -357,6 +358,75 @@ func TestIfaceName(t *testing.T) {
 	// Real tunnel IDs from model.NewID stay within Linux's 15-char limit.
 	if got := IfaceName(model.NewID("tun")); len(got) > 15 {
 		t.Errorf("generated iface name too long: %q", got)
+	}
+}
+
+// scriptedRunner fakes `ip` invocations for EnsureGRE tests.
+type scriptedRunner struct {
+	failTunnelAdd error
+	tunnelOut     string
+	calls         [][]string
+}
+
+func (r *scriptedRunner) Run(ctx context.Context, timeout time.Duration, name string, args ...string) (string, error) {
+	r.calls = append(r.calls, append([]string{name}, args...))
+	if name == "ip" && len(args) > 0 && args[0] == "tunnel" && r.failTunnelAdd != nil {
+		return r.tunnelOut, r.failTunnelAdd
+	}
+	return "", nil
+}
+
+func (r *scriptedRunner) LookPath(file string) (string, error) { return file, nil }
+func (r *scriptedRunner) DryRun() bool                         { return false }
+
+func TestEnsureGREExistingTunnelHint(t *testing.T) {
+	ctx := context.Background()
+	// The kernel (and iproute2's ioctl path) reports EEXIST as "File exists"
+	// naming the fallback device "gre0"; the error must explain the real cause.
+	r := &scriptedRunner{tunnelOut: `add tunnel "gre0" failed: File exists`, failTunnelAdd: errors.New("exit status 1")}
+	env := Env{DataDir: t.TempDir(), Runner: r, Role: model.RoleHub}
+	err := EnsureGRE(ctx, env, "svpabc123", "203.0.113.10", "198.51.100.20", "10.210.0.1", "10.210.0.2", 0)
+	if err == nil {
+		t.Fatal("expected EnsureGRE to fail on File exists")
+	}
+	for _, want := range []string{"GRE key 0", "own GRE key", "already exists"} {
+		if !strings.Contains(err.Error(), want) {
+			t.Errorf("error %q missing hint %q", err, want)
+		}
+	}
+
+	// A unique key is forwarded to `ip tunnel add ... key N`.
+	r2 := &scriptedRunner{}
+	env.Runner = r2
+	if err := EnsureGRE(ctx, env, "svpabc123", "203.0.113.10", "198.51.100.20", "10.210.0.1", "10.210.0.2", 7); err != nil {
+		t.Fatalf("EnsureGRE with key failed: %v", err)
+	}
+	foundKey := false
+	for _, call := range r2.calls {
+		if len(call) > 0 && call[0] == "ip" && len(call) > 1 && call[1] == "tunnel" {
+			for i := 0; i+1 < len(call); i++ {
+				if call[i] == "key" && call[i+1] == "7" {
+					foundKey = true
+				}
+			}
+		}
+	}
+	if !foundKey {
+		t.Errorf("ip tunnel add did not receive key 7: %v", r2.calls)
+	}
+
+	// Without a key the argument is omitted.
+	r3 := &scriptedRunner{}
+	env.Runner = r3
+	if err := EnsureGRE(ctx, env, "svpabc123", "203.0.113.10", "198.51.100.20", "10.210.0.1", "10.210.0.2", 0); err != nil {
+		t.Fatalf("EnsureGRE without key failed: %v", err)
+	}
+	for _, call := range r3.calls {
+		for _, a := range call {
+			if a == "key" {
+				t.Errorf("unexpected key argument for key=0: %v", call)
+			}
+		}
 	}
 }
 

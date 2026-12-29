@@ -53,6 +53,7 @@
     var meta = '<div class="tunnel-meta">' +
       '<span>GRE: <b>' + S.esc(greTxt) + '</b></span>' +
       (t.hub_iface ? '<span>اینترفیس: <b>' + S.esc(t.hub_iface) + '</b></span>' : '<span>اینترفیس: <b>خودکار</b></span>') +
+      (t.gre_key ? '<span>کلید GRE: <b>' + S.esc(t.gre_key) + '</b></span>' : '') +
       (t.control_port ? '<span>پورت کنترل: <b>' + S.esc(t.control_port) + '</b></span>' : '') +
       '<span>پروتکل: <b>' + S.esc(String(t.protocol || 'tcp').toUpperCase()) + '</b></span>' +
       '<span>آخرین بررسی: <b>' + (t.last_check ? S.timeAgo(t.last_check) : '—') + '</b></span>' +
@@ -143,7 +144,7 @@
       '<details class="acc mt-12" id="tf-advanced"' + (isEdit ? '' : '') + '><summary>تنظیمات پیشرفته GRE و کلید تونل</summary><div class="acc-body">' +
       '<div class="form-grid">' +
       '<label class="field"><span>نام اینترفیس GRE (اختیاری)</span><input type="text" name="hub_iface" class="ltr" maxlength="15" value="' + S.esc(t.hub_iface || '') + '" placeholder="خالی = خودکار (svp + شناسه)"><small class="hint">حروف کوچک انگلیسی، عدد و _ ؛ حداکثر ۱۵ کاراکتر.</small></label>' +
-      '<label class="field"><span>کلید GRE (اختیاری)</span><input type="number" name="gre_key" min="0" max="4294967295" value="' + S.esc(t.gre_key || '') + '" placeholder="خالی = بدون کلید یا ۰"><small class="hint">در صورت نیاز به کلید مشترک GRE بین دو سرور.</small></label>' +
+      '<label class="field"><span>کلید GRE (اختیاری)</span><input type="number" name="gre_key" min="0" max="4294967295" value="' + S.esc(t.gre_key || '') + '" placeholder="خالی = خودکار"><small class="hint">برای چند تونل روی یک سرور خارج باید متفاوت باشد؛ خالی بگذارید تا در صورت نیاز خودکار انتخاب شود.</small></label>' +
       '<label class="field"><span>آی‌پی GRE سرور ایران (اختیاری)</span><input type="text" name="gre_local_ip" class="ltr" value="' + S.esc(t.gre_local_ip || '') + '" placeholder="خالی = تخصیص خودکار /30"></label>' +
       '<label class="field"><span>آی‌پی GRE سرور خارج (اختیاری)</span><input type="text" name="gre_remote_ip" class="ltr" value="' + S.esc(t.gre_remote_ip || '') + '" placeholder="خالی = تخصیص خودکار /30"></label>' +
       '<label class="field full"><span>کلید مشترک تونل (Secret) (اختیاری)</span><input type="text" name="secret" class="ltr" autocomplete="off" value="" placeholder="' + (isEdit ? 'خالی = حفظ کلید فعلی' : 'خالی = تولید خودکار امن') + '"><small class="hint">در FRP و Backhaul به‌عنوان توکن احراز هویت دو طرف استفاده می‌شود (حداقل ۸ کاراکتر).</small></label>' +

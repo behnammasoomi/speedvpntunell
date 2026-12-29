@@ -507,11 +507,21 @@ func (s *Server) prepareTunnel(base model.Tunnel, in tunnelInput, creating bool)
 	// Interface name uniqueness when set manually.
 	if t.HubIface != "" {
 		if err := validate.Iface(t.HubIface); err != nil {
+			if validate.ReservedIface(t.HubIface) {
+				return t, errors.New("این نام اینترفیس توسط کرنل رزرو شده است (مثل gre0)؛ نام دیگری انتخاب کنید")
+			}
 			return t, errors.New("نام اینترفیس GRE باید با حرف کوچک شروع شود و فقط شامل a-z، 0-9 و _ باشد (حداکثر ۱۵ کاراکتر)")
 		}
 		for _, o := range siblings {
 			if o.HubIface == t.HubIface || (o.HubIface == "" && tunnel.IfaceName(o.ID) == t.HubIface) {
 				return t, errors.New("این نام اینترفیس GRE قبلاً استفاده شده است")
+			}
+		}
+	} else {
+		auto := tunnel.IfaceName(t.ID)
+		for _, o := range siblings {
+			if o.HubIface == auto || (o.HubIface == "" && tunnel.IfaceName(o.ID) == auto) {
+				return t, fmt.Errorf("نام اینترفیس GRE خودکار با اینترفیس تونل «%s» تداخل دارد؛ در تنظیمات پیشرفته نام دیگری انتخاب کنید", o.Name)
 			}
 		}
 	}
@@ -537,6 +547,29 @@ func (s *Server) prepareTunnel(base model.Tunnel, in tunnelInput, creating bool)
 	t.GreLocalIP = local
 	t.GreRemoteIP = remote
 
+	// GRE keys must be unique per foreign server: the Linux GRE driver keys
+	// tunnels by (local public IP, remote public IP, GRE key) and refuses a
+	// second interface with the same tuple ("add tunnel ... File exists").
+	// A blank key (0) is auto-assigned when another tunnel to the same server
+	// already uses key 0; an explicit duplicate key is rejected.
+	var sameServer []model.Tunnel
+	for _, o := range siblings {
+		if s.sameGREEndpoints(o, t) {
+			sameServer = append(sameServer, o)
+		}
+	}
+	if t.GreKey == 0 {
+		if len(sameServer) > 0 {
+			t.GreKey = allocateGREKey(sameServer)
+		}
+	} else {
+		for _, o := range sameServer {
+			if o.GreKey == t.GreKey {
+				return t, fmt.Errorf("کلید GRE %d قبلاً توسط تونل «%s» روی همین سرور خارج استفاده شده است؛ کلید دیگری وارد کنید یا خالی بگذارید تا خودکار انتخاب شود", t.GreKey, o.Name)
+			}
+		}
+	}
+
 	// Engine defaults (secrets, xray keys) and engine-specific validation.
 	tunnel.EnsureEngineDefaults(&t)
 	if err := engine.Validate(t); err != nil {
@@ -549,6 +582,43 @@ func (s *Server) prepareTunnel(base model.Tunnel, in tunnelInput, creating bool)
 		}
 	}
 	return t, nil
+}
+
+const maxAutoGreKey = 1<<31 - 1
+
+// sameGREEndpoints reports whether two tunnels point at the same foreign
+// server. The Linux GRE driver demultiplexes tunnels by (local IP, remote IP,
+// GRE key), so tunnels that share a node (or at least its public IP) must not
+// reuse the same key.
+func (s *Server) sameGREEndpoints(a, b model.Tunnel) bool {
+	if a.NodeID == b.NodeID {
+		return true
+	}
+	na, okA := s.store.Node(a.NodeID)
+	nb, okB := s.store.Node(b.NodeID)
+	if !okA || !okB {
+		return false
+	}
+	ipa, ipb := strings.TrimSpace(na.PublicIP), strings.TrimSpace(nb.PublicIP)
+	return ipa != "" && ipa == ipb
+}
+
+// allocateGREKey picks a GRE key that is not used by any of the sibling
+// tunnels to the same server. Zero (no GRE key) is kept when it is free.
+func allocateGREKey(siblings []model.Tunnel) int {
+	used := make(map[int]bool, len(siblings))
+	for _, o := range siblings {
+		used[o.GreKey] = true
+	}
+	if !used[0] {
+		return 0
+	}
+	for k := 1; k <= maxAutoGreKey; k++ {
+		if !used[k] {
+			return k
+		}
+	}
+	return 0
 }
 
 func allocateControlPort(siblings []model.Tunnel, settings model.Settings, publicPort int) int {

@@ -78,9 +78,22 @@ func Port(n int) error {
 	return nil
 }
 
+// reservedIfaces lists kernel fallback devices that already exist (or are
+// created by the kernel) and must never be used as tunnel interface names.
+var reservedIfaces = map[string]bool{
+	"lo": true, "gre0": true, "gretap0": true, "erspan0": true,
+	"tunl0": true, "sit0": true, "ip6tnl0": true, "ip6gre0": true,
+}
+
+// ReservedIface reports whether name is a kernel-reserved fallback device.
+func ReservedIface(s string) bool { return reservedIfaces[s] }
+
 func Iface(s string) error {
 	if !ifaceRe.MatchString(s) {
 		return errors.New("interface name must match ^[a-z][a-z0-9_]{1,14}$")
+	}
+	if reservedIfaces[s] {
+		return errors.New("interface name is reserved by the kernel")
 	}
 	return nil
 }
