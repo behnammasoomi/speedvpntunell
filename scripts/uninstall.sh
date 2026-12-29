@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# SpeedVPN Tunnel Panel — uninstaller for Linux (systemd).
+# SpeedVPN Tunnel Panel - uninstaller for Linux (systemd).
+# All terminal output is English so it stays readable in any terminal.
 #
 # Usage:
 #   curl -fsSL https://raw.githubusercontent.com/behnammasoomi/speedvpntunell/main/scripts/uninstall.sh | sudo bash
@@ -20,48 +21,49 @@ SERVICES="speedvpntunell-agent speedvpntunell"
 
 say() { printf '\n\033[1;36m==> %s\033[0m\n' "$*"; }
 info() { printf '    %s\n' "$*"; }
-die() { printf '\033[1;31m[خطا] %s\033[0m\n' "$*" >&2; exit 1; }
+die() { printf '\033[1;31m[error] %s\033[0m\n' "$*" >&2; exit 1; }
 
 usage() {
   cat <<'EOF'
-حذف SpeedVPN Tunnel Panel
+SpeedVPN Tunnel Panel uninstaller
 
-استفاده:
+Usage:
   uninstall.sh [--data-dir DIR] [--purge]
 
-گزینه‌ها:
-  --data-dir DIR   پوشه داده (پیش‌فرض: /etc/speedvpntunell)
-  --purge          حذف کامل پوشه داده، فایل‌های sysctl/modules و باینری‌های موتورها
-  -h, --help       نمایش همین راهنما
+Options:
+  --data-dir DIR   data directory (default: /etc/speedvpntunell)
+  --purge          also delete the data directory, sysctl/module files and engine binaries
+  -h, --help       show this help
 
-بدون --purge پوشه داده (شامل نودها، تونل‌ها و تنظیمات) حفظ می‌شود تا بعداً قابل بازیابی باشد.
+Without --purge the data directory (nodes, tunnels and settings) is kept so it
+can be restored later.
 EOF
 }
 
 while [ "$#" -gt 0 ]; do
   case "$1" in
     --data-dir)
-      [ "$#" -ge 2 ] || die "گزینه --data-dir به یک مقدار نیاز دارد"
+      [ "$#" -ge 2 ] || die "Option --data-dir requires a value"
       DATA_DIR="$2"; shift 2
       ;;
     --data-dir=*) DATA_DIR="${1#*=}"; shift ;;
     --purge) PURGE=1; shift ;;
     -h|--help|help) usage; exit 0 ;;
-    *) die "گزینه ناشناخته: $1" ;;
+    *) die "Unknown option: $1" ;;
   esac
 done
 
-[ "$(id -u)" -eq 0 ] || die "این اسکریپت باید با کاربر root (یا sudo) اجرا شود."
-command -v systemctl >/dev/null 2>&1 || info "systemctl پیدا نشد؛ فقط فایل‌ها حذف می‌شوند."
+[ "$(id -u)" -eq 0 ] || die "This script must be run as root (or with sudo)."
+command -v systemctl >/dev/null 2>&1 || info "systemctl was not found; only files will be removed."
 
-say "توقف و حذف سرویس‌ها"
+say "Stopping and removing services"
 for svc in $SERVICES; do
   if command -v systemctl >/dev/null 2>&1; then
     systemctl stop "$svc" >/dev/null 2>&1 || true
     systemctl disable "$svc" >/dev/null 2>&1 || true
   fi
   rm -f "/etc/systemd/system/${svc}.service"
-  info "سرویس ${svc} حذف شد."
+  info "Removed service ${svc}."
 done
 if command -v systemctl >/dev/null 2>&1; then
   systemctl daemon-reload >/dev/null 2>&1 || true
@@ -69,7 +71,7 @@ if command -v systemctl >/dev/null 2>&1; then
 fi
 
 rm -f "$INSTALL_BIN"
-info "باینری ${INSTALL_BIN} حذف شد."
+info "Removed binary ${INSTALL_BIN}."
 
 if [ "$PURGE" = 1 ]; then
   rm -rf "$DATA_DIR"
@@ -77,10 +79,10 @@ if [ "$PURGE" = 1 ]; then
   for b in frps frpc backhaul xray; do
     rm -f "/usr/local/bin/${b}"
   done
-  info "پوشه داده ${DATA_DIR}، فایل‌های sysctl/modules و باینری‌های موتورها حذف شدند."
+  info "Removed data directory ${DATA_DIR}, sysctl/module files and engine binaries."
 else
-  info "پوشه داده ${DATA_DIR} حفظ شد (برای حذف کامل: --purge)."
+  info "Kept data directory ${DATA_DIR} (use --purge to remove everything)."
 fi
 
-say "حذف کامل شد"
-info "نصب‌های systemd (frps/frpc/backhaul/xray) و قواعد فایروال دستی باقی می‌مانند و در صورت نیاز باید جداگانه پاک شوند."
+say "Uninstall complete"
+info "Manually installed systemd services (frps/frpc/backhaul/xray) and firewall rules remain and must be removed separately if needed."

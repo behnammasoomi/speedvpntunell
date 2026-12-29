@@ -67,7 +67,7 @@ func main() {
 	case "help", "--help", "-h":
 		printUsage()
 	default:
-		fmt.Fprintf(os.Stderr, "دستور ناشناخته: %s\n\n", cmd)
+		fmt.Fprintf(os.Stderr, "unknown command: %s\n\n", cmd)
 		printUsage()
 		os.Exit(2)
 	}
@@ -75,7 +75,7 @@ func main() {
 		if errors.Is(err, flag.ErrHelp) {
 			os.Exit(0)
 		}
-		fmt.Fprintln(os.Stderr, "خطا:", err.Error())
+		fmt.Fprintln(os.Stderr, "error:", err.Error())
 		os.Exit(1)
 	}
 }
@@ -83,26 +83,26 @@ func main() {
 func printUsage() {
 	fmt.Printf(`%s %s
 
-استفاده: %s <دستور> [گزینه‌ها]
+Usage: %s <command> [options]
 
-دستورها:
-  serve             اجرای پنل مرکزی روی سرور ایران (Hub)
-  init              راه‌اندازی اولیه پنل و ساخت حساب مدیر
-  agent             اجرای عامل تونل روی سرور خارجی (Node)
-  backup export     ساخت بکاپ رمزنگاری‌شده از تنظیمات
-  backup import     بازگردانی بکاپ روی پنل
-  status            نمایش خلاصه وضعیت
-  reset-password    تغییر یا بازنشانی رمز عبور مدیر
-  show-panel-url    نمایش آدرس ورود به پنل
-  version           نمایش نسخه
+Commands:
+  serve             run the central panel on the Iran server (hub)
+  init              initialize the panel and create the admin account
+  agent             run the tunnel agent on a foreign server (node)
+  backup export     create an encrypted backup of the panel state
+  backup import     restore a backup on the panel
+  status            show a summary of the current state
+  reset-password    change or reset the admin password
+  show-panel-url    print the panel URL
+  version           print the version
 
-برای دیدن گزینه‌های هر دستور: %s <دستور> --help
+For the options of a command: %s <command> --help
 `, version.ProductName, version.Version, version.BinaryName, version.BinaryName)
 }
 
 func printVersion() {
 	fmt.Printf("%s %s (commit %s, built %s)\n", version.ProductName, version.Version, version.Commit, version.BuildTime)
-	fmt.Printf("مخزن: https://github.com/%s\n", version.RepoSlug)
+	fmt.Printf("Repository: https://github.com/%s\n", version.RepoSlug)
 }
 
 func newFlagSet(name string) *flag.FlagSet {
@@ -122,48 +122,48 @@ func ensureAbs(path string) string {
 
 func cmdInit(args []string) error {
 	fs := newFlagSet("init")
-	dataDir := fs.String("data-dir", config.DefaultDataDir(), "پوشه داده پنل")
-	role := fs.String("role", model.RoleHub, "نقش (فقط hub پشتیبانی می‌شود؛ برای سرور خارجی از agent استفاده کنید)")
-	panelPort := fs.Int("panel-port", 8080, "پورت وب پنل")
-	panelPath := fs.String("panel-path", "panel", "مسیر URL پنل")
-	listen := fs.String("listen", "0.0.0.0", "آدرس شنود پنل")
-	agentPort := fs.Int("agent-port", 8443, "پورت پیش‌فرض عامل روی سرورهای خارجی")
-	publicIP := fs.String("public-ip", "", "آی‌پی عمومی سرور ایران")
-	adminUser := fs.String("admin-user", "admin", "نام کاربری مدیر")
-	password := fs.String("password", "", "رمز عبور مدیر (حداقل ۱۰ کاراکتر)")
-	randomPass := fs.Bool("random-password", false, "ساخت رمز عبور تصادفی قوی")
-	dryRun := fs.Bool("dry-run", false, "حالت آزمایشی بدون اعمال واقعی تونل‌ها")
+	dataDir := fs.String("data-dir", config.DefaultDataDir(), "panel data directory")
+	role := fs.String("role", model.RoleHub, "role (only hub is supported; use the agent command for foreign servers)")
+	panelPort := fs.Int("panel-port", 8080, "panel web port")
+	panelPath := fs.String("panel-path", "panel", "panel URL path")
+	listen := fs.String("listen", "0.0.0.0", "panel listen address")
+	agentPort := fs.Int("agent-port", 8443, "default agent port on foreign servers")
+	publicIP := fs.String("public-ip", "", "public IP of the Iran server")
+	adminUser := fs.String("admin-user", "admin", "admin username")
+	password := fs.String("password", "", "admin password (at least 10 characters)")
+	randomPass := fs.Bool("random-password", false, "generate a strong random password")
+	dryRun := fs.Bool("dry-run", false, "dry-run mode without applying real tunnels")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
 	if strings.TrimSpace(*role) != model.RoleHub {
-		return errors.New("init فقط برای نقش hub است؛ برای سرور خارجی دستور agent را با گزینه‌های --token و --node-id اجرا کنید")
+		return errors.New("init only supports the hub role; for a foreign server run the agent command with --token and --node-id")
 	}
 	if err := validate.Port(*panelPort); err != nil {
-		return errors.New("پورت پنل باید بین ۱ تا ۶۵۵۳۵ باشد")
+		return errors.New("panel port must be between 1 and 65535")
 	}
 	if err := validate.Port(*agentPort); err != nil {
-		return errors.New("پورت عامل باید بین ۱ تا ۶۵۵۳۵ باشد")
+		return errors.New("agent port must be between 1 and 65535")
 	}
 	if *panelPort == *agentPort {
-		return errors.New("پورت پنل و پورت عامل نباید یکی باشند")
+		return errors.New("panel port and agent port must be different")
 	}
 	if err := validate.PanelPath(strings.Trim(*panelPath, "/")); err != nil {
-		return errors.New("مسیر پنل باید ۴ تا ۶۴ کاراکتر شامل حروف انگلیسی، عدد، - یا _ باشد")
+		return errors.New("panel path must be 4-64 characters using letters, digits, - or _")
 	}
 	*panelPath = strings.Trim(*panelPath, "/")
 	if err := validate.IPv4(*listen); err != nil && *listen != "0.0.0.0" && *listen != "127.0.0.1" {
-		return errors.New("آدرس شنود پنل باید یک IPv4 معتبر باشد")
+		return errors.New("panel listen address must be a valid IPv4 address")
 	}
 	ip := strings.TrimSpace(*publicIP)
 	if ip != "" {
 		if err := validate.IPv4(ip); err != nil {
-			return errors.New("آی‌پی عمومی سرور ایران باید IPv4 معتبر باشد")
+			return errors.New("the public IP of the Iran server must be a valid IPv4 address")
 		}
 	}
 	user := strings.TrimSpace(*adminUser)
 	if !userRe.MatchString(user) {
-		return errors.New("نام کاربری باید ۳ تا ۳۲ کاراکتر و شامل حروف انگلیسی، عدد، نقطه، خط تیره یا زیرخط باشد")
+		return errors.New("username must be 3-32 characters using letters, digits, dot, dash or underscore")
 	}
 
 	st, err := store.Open(*dataDir)
@@ -172,7 +172,7 @@ func cmdInit(args []string) error {
 	}
 	cur := st.Settings()
 	if cur.AdminHash != "" {
-		return errors.New("پنل قبلاً راه‌اندازی شده است؛ برای تغییر رمز از reset-password استفاده کنید")
+		return errors.New("the panel is already initialized; use reset-password to change the password")
 	}
 
 	pass := *password
@@ -182,7 +182,7 @@ func cmdInit(args []string) error {
 		generated = true
 	}
 	if len(pass) < 10 {
-		return errors.New("رمز عبور مدیر باید حداقل ۱۰ کاراکتر باشد")
+		return errors.New("the admin password must be at least 10 characters long")
 	}
 	hash, err := auth.HashPassword(pass)
 	if err != nil {
@@ -217,24 +217,24 @@ func cmdInit(args []string) error {
 	}
 	absDir := ensureAbs(*dataDir)
 	url := fmt.Sprintf("http://%s:%d/%s/", displayHost(ip), *panelPort, *panelPath)
-	creds := fmt.Sprintf(`%s %s - اطلاعات ورود اولیه
-آدرس پنل: %s
-نام کاربری: %s
-رمز عبور: %s
-پوشه داده: %s
-تاریخ ساخت: %s
+	creds := fmt.Sprintf(`%s %s - initial credentials
+Panel URL: %s
+Username: %s
+Password: %s
+Data directory: %s
+Created at: %s
 
-نکته: پس از اولین ورود، رمز عبور را از بخش «حساب کاربری» تغییر دهید و این فایل را حذف یا محافظت کنید.
+Note: change the password from the Account page after the first login, and delete or protect this file.
 `, version.ProductName, version.Version, url, user, pass, absDir, now.Format(time.RFC3339))
 	credPath := filepath.Join(absDir, credentialsFile)
 	if err := os.WriteFile(credPath, []byte(creds), 0o600); err != nil {
-		return fmt.Errorf("ذخیره فایل اطلاعات ورود ناموفق بود: %w", err)
+		return fmt.Errorf("saving the credentials file failed: %w", err)
 	}
 	if generated {
-		fmt.Printf("رمز عبور تصادفی ساخته شد و در فایل %s ذخیره شد.\n\n", credPath)
+		fmt.Printf("A random password was generated and saved to %s.\n\n", credPath)
 	}
 	fmt.Print(creds)
-	fmt.Printf("\nگام بعدی: سرویس پنل را اجرا کنید:\n  sudo %s serve --data-dir %s\n", version.BinaryName, *dataDir)
+	fmt.Printf("\nNext step: start the panel service:\n  sudo %s serve --data-dir %s\n", version.BinaryName, *dataDir)
 	return nil
 }
 
@@ -249,17 +249,17 @@ func displayHost(ip string) string {
 
 func cmdServe(args []string) error {
 	fs := newFlagSet("serve")
-	dataDir := fs.String("data-dir", config.DefaultDataDir(), "پوشه داده پنل")
-	listen := fs.String("listen", "", "بازنویسی آدرس شنود پنل (مثلاً 127.0.0.1:8080)")
-	dryRun := fs.Bool("dry-run", false, "حالت آزمایشی بدون اعمال واقعی تونل‌ها")
-	tlsCert := fs.String("tls-cert", "", "مسیر فایل گواهی TLS برای سرویس HTTPS (اختیاری)")
-	tlsKey := fs.String("tls-key", "", "مسیر فایل کلید TLS (اختیاری)")
-	noAutoStart := fs.Bool("no-autostart", false, "راه‌اندازی خودکار تونل‌ها در شروع را غیرفعال می‌کند")
+	dataDir := fs.String("data-dir", config.DefaultDataDir(), "panel data directory")
+	listen := fs.String("listen", "", "override the panel listen address (for example 127.0.0.1:8080)")
+	dryRun := fs.Bool("dry-run", false, "dry-run mode without applying real tunnels")
+	tlsCert := fs.String("tls-cert", "", "TLS certificate file for serving HTTPS (optional)")
+	tlsKey := fs.String("tls-key", "", "TLS key file (optional)")
+	noAutoStart := fs.Bool("no-autostart", false, "do not auto-start tunnels on startup")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
 	if (*tlsCert == "") != (*tlsKey == "") {
-		return errors.New("برای HTTPS باید هم --tls-cert و هم --tls-key را وارد کنید")
+		return errors.New("HTTPS requires both --tls-cert and --tls-key")
 	}
 
 	st, err := store.Open(*dataDir)
@@ -268,7 +268,7 @@ func cmdServe(args []string) error {
 	}
 	cur := st.Settings()
 	if cur.Role == model.RoleNode {
-		return errors.New("این پوشه داده متعلق به یک نود خارجی است؛ روی سرور ایران از دستور serve استفاده کنید")
+		return errors.New("this data directory belongs to a foreign node; use the serve command on the Iran server")
 	}
 	srv, err := panel.NewServer(st, panel.Options{DataDir: *dataDir, DryRun: *dryRun})
 	if err != nil {
@@ -282,13 +282,13 @@ func cmdServe(args []string) error {
 	}
 	ln, err := net.Listen("tcp", addr)
 	if err != nil {
-		return fmt.Errorf("شنود روی %s ناموفق بود: %w", addr, err)
+		return fmt.Errorf("listening on %s failed: %w", addr, err)
 	}
 	if *tlsCert != "" {
 		cert, err := tls.LoadX509KeyPair(*tlsCert, *tlsKey)
 		if err != nil {
 			_ = ln.Close()
-			return fmt.Errorf("بارگذاری گواهی TLS ناموفق بود: %w", err)
+			return fmt.Errorf("loading the TLS certificate failed: %w", err)
 		}
 		ln = tls.NewListener(ln, &tls.Config{Certificates: []tls.Certificate{cert}, MinVersion: tls.VersionTLS12})
 	}
@@ -301,21 +301,18 @@ func cmdServe(args []string) error {
 		scheme = "https"
 	}
 	host := displayHost(settings.PublicIP)
-	if host == "SERVER_IP" {
-		host = "SERVER_IP"
-	}
 	baseURL := fmt.Sprintf("%s://%s:%d%s/", scheme, host, settings.PanelPort, srv.Base())
-	log.Printf("%s %s در حال اجراست", version.ProductName, version.Version)
-	log.Printf("آدرس پنل: %s (شنود روی %s)", baseURL, ln.Addr().String())
+	log.Printf("%s %s is running", version.ProductName, version.Version)
+	log.Printf("Panel URL: %s (listening on %s)", baseURL, ln.Addr().String())
 	if !srvInitialized(st) {
-		log.Printf("پنل هنوز راه‌اندازی نشده است. کد راه‌اندازی اولیه: %s", srv.SetupCode())
-		log.Printf("برای ساخت حساب مدیر یا دستور init را اجرا کنید یا به آدرس %ssetup بروید (کد در فایل %s نیز هست).",
+		log.Printf("The panel is not initialized yet. Initial setup code: %s", srv.SetupCode())
+		log.Printf("Create the admin account with the init command or open %ssetup (the code is also in %s).",
 			baseURL, filepath.Join(st.Dir(), "setup-code.txt"))
 	} else {
-		log.Printf("نام کاربری مدیر: %s (پورت پنل: %d، مسیر: %s)", settings.AdminUser, settings.PanelPort, srv.Base())
+		log.Printf("Admin username: %s (panel port: %d, path: %s)", settings.AdminUser, settings.PanelPort, srv.Base())
 	}
 	if srv.IsDry() {
-		log.Printf("حالت آزمایشی (dry-run) فعال است: دستورات GRE/FRP/Backhaul/Xray واقعاً اجرا نمی‌شوند.")
+		log.Printf("Dry-run mode is enabled: GRE/FRP/Backhaul/Xray commands are not executed for real.")
 	}
 
 	httpSrv := &http.Server{
@@ -343,7 +340,7 @@ func cmdServe(args []string) error {
 
 	select {
 	case <-ctx.Done():
-		log.Printf("در حال توقف پنل…")
+		log.Printf("Stopping the panel...")
 	case err := <-errCh:
 		if err != nil {
 			srv.Shutdown()
@@ -366,27 +363,27 @@ func srvInitialized(st *store.Store) bool {
 
 func cmdAgent(args []string) error {
 	fs := newFlagSet("agent")
-	dataDir := fs.String("data-dir", config.DefaultDataDir(), "پوشه داده عامل")
-	listen := fs.String("listen", "", "آدرس و پورت شنود عامل (پیش‌فرض :8443)")
-	token := fs.String("token", "", "توکن عامل (از پنل مرکزی دریافت می‌شود)")
-	nodeID := fs.String("node-id", "", "شناسه نود (از پنل مرکزی دریافت می‌شود)")
-	nodeName := fs.String("node-name", "", "نام نمایشی نود")
-	publicIP := fs.String("public-ip", "", "آی‌پی عمومی سرور خارجی")
-	hubURL := fs.String("hub-url", "", "آدرس پنل مرکزی برای بررسی دسترس‌پذیری")
-	dryRun := fs.Bool("dry-run", false, "حالت آزمایشی بدون اعمال واقعی تونل‌ها")
-	saveOnly := fs.Bool("save-only", false, "فقط ذخیره تنظیمات عامل و خروج (بدون اجرای سرور؛ برای نصب‌کننده)")
+	dataDir := fs.String("data-dir", config.DefaultDataDir(), "agent data directory")
+	listen := fs.String("listen", "", "agent listen address (default :8443)")
+	token := fs.String("token", "", "agent token (provided by the central panel)")
+	nodeID := fs.String("node-id", "", "node id (provided by the central panel)")
+	nodeName := fs.String("node-name", "", "display name of the node")
+	publicIP := fs.String("public-ip", "", "public IP of the foreign server")
+	hubURL := fs.String("hub-url", "", "central panel URL used for reachability checks")
+	dryRun := fs.Bool("dry-run", false, "dry-run mode without applying real tunnels")
+	saveOnly := fs.Bool("save-only", false, "only save the agent settings and exit (used by the installer)")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
 	ip := strings.TrimSpace(*publicIP)
 	if ip != "" {
 		if err := validate.IPv4(ip); err != nil {
-			return errors.New("آی‌پی عمومی سرور خارجی باید IPv4 معتبر باشد")
+			return errors.New("the public IP of the foreign server must be a valid IPv4 address")
 		}
 	}
 	if *hubURL != "" {
 		if err := validate.URL(*hubURL); err != nil {
-			return errors.New("آدرس پنل مرکزی (--hub-url) باید با http:// یا https:// شروع شود")
+			return errors.New("the central panel URL (--hub-url) must start with http:// or https://")
 		}
 	}
 
@@ -396,7 +393,7 @@ func cmdAgent(args []string) error {
 	}
 	cur := st.Settings()
 	if cur.Role == model.RoleHub {
-		return errors.New("این پوشه داده متعلق به پنل مرکزی (hub) است؛ برای سرور خارجی یک پوشه داده جداگانه (پیش‌فرض /etc/speedvpntunell) بدهید")
+		return errors.New("this data directory belongs to the central panel (hub); use a separate data directory for the foreign server (default /etc/speedvpntunell)")
 	}
 	hostname, _ := os.Hostname()
 	if hostname == "" {
@@ -407,7 +404,7 @@ func cmdAgent(args []string) error {
 		tok = cur.AgentToken
 	}
 	if len(tok) < 16 {
-		return errors.New("توکن عامل لازم است (--token)؛ آن را از بخش «سرورهای خارجی» در پنل کپی کنید")
+		return errors.New("an agent token is required (--token); copy it from the Foreign Servers section of the panel")
 	}
 	nid := strings.TrimSpace(*nodeID)
 	if nid == "" {
@@ -431,7 +428,7 @@ func cmdAgent(args []string) error {
 		effectiveListen = ":8443"
 	}
 	if _, _, err := net.SplitHostPort(effectiveListen); err != nil {
-		return fmt.Errorf("آدرس شنود عامل نامعتبر است (%s): %w", effectiveListen, err)
+		return fmt.Errorf("invalid agent listen address (%s): %w", effectiveListen, err)
 	}
 	if len(effectiveListen) > 0 && effectiveListen[0] == ':' {
 		effectiveListen = "0.0.0.0" + effectiveListen
@@ -459,8 +456,10 @@ func cmdAgent(args []string) error {
 	}
 	settings := st.Settings()
 	if *saveOnly {
-		fmt.Printf("تنظیمات عامل ذخیره شد: نود %s (%s) روی %s، آی‌پی عمومی %s، پوشه داده %s\n",
-			settings.NodeName, settings.NodeID, settings.AgentListen, firstNonEmpty(settings.PublicIP, "—"), ensureAbs(*dataDir))
+		// Keep this line free of user-provided (possibly non-Latin) names so the
+		// installer output remains plain left-to-right English.
+		fmt.Printf("Agent settings saved: node %s on %s (public IP %s, data dir %s)\n",
+			settings.NodeID, settings.AgentListen, firstNonEmpty(settings.PublicIP, "-"), ensureAbs(*dataDir))
 		return nil
 	}
 	env := tunnel.Env{
@@ -481,24 +480,24 @@ func cmdAgent(args []string) error {
 	}
 	cert, err := tlsutil.EnsureSelfSigned(certPath, keyPath, hosts)
 	if err != nil {
-		return fmt.Errorf("ساخت گواهی TLS عامل ناموفق بود: %w", err)
+		return fmt.Errorf("creating the agent TLS certificate failed: %w", err)
 	}
 	ln, err := net.Listen("tcp", effectiveListen)
 	if err != nil {
-		return fmt.Errorf("شنود عامل روی %s ناموفق بود: %w", effectiveListen, err)
+		return fmt.Errorf("agent listener on %s failed: %w", effectiveListen, err)
 	}
 	tlsLn := tls.NewListener(ln, &tls.Config{Certificates: []tls.Certificate{cert}, MinVersion: tls.VersionTLS12})
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
-	log.Printf("%s agent %s در حال اجراست (نود %s / %s)", version.ProductName, version.Version, settings.NodeName, settings.NodeID)
-	log.Printf("شنود TLS روی https://%s (توکن عامل فعال است)", tlsLn.Addr().String())
+	log.Printf("%s agent %s is running (node %s / %s)", version.ProductName, version.Version, settings.NodeName, settings.NodeID)
+	log.Printf("Listening with TLS on https://%s (agent token authentication enabled)", tlsLn.Addr().String())
 	if settings.PublicIP == "" {
-		log.Printf("هشدار: --public-ip تنظیم نشده است؛ برای ساخت تونل GRE آن را تنظیم کنید.")
+		log.Printf("Warning: --public-ip is not set; set it to build GRE tunnels.")
 	}
 	if dry {
-		log.Printf("حالت آزمایشی (dry-run) برای عامل فعال است.")
+		log.Printf("Dry-run mode is enabled for the agent.")
 	}
 
 	httpSrv := &http.Server{
@@ -520,7 +519,7 @@ func cmdAgent(args []string) error {
 	}()
 	select {
 	case <-ctx.Done():
-		log.Printf("در حال توقف عامل…")
+		log.Printf("Stopping the agent...")
 	case err := <-errCh:
 		if err != nil {
 			mgr.Shutdown()
@@ -538,28 +537,28 @@ func cmdAgent(args []string) error {
 
 func cmdBackup(args []string) error {
 	if len(args) == 0 {
-		return errors.New("استفاده: backup export|import [گزینه‌ها]")
+		return errors.New("usage: backup export|import [options]")
 	}
 	sub := args[0]
 	rest := args[1:]
 	switch sub {
 	case "export":
 		fs := newFlagSet("backup export")
-		dataDir := fs.String("data-dir", config.DefaultDataDir(), "پوشه داده")
-		out := fs.String("out", "", "مسیر فایل خروجی بکاپ")
-		password := fs.String("password", "", "رمز عبور بکاپ (حداقل ۱۰ کاراکتر)")
+		dataDir := fs.String("data-dir", config.DefaultDataDir(), "data directory")
+		out := fs.String("out", "", "output backup file path")
+		password := fs.String("password", "", "backup password (at least 10 characters)")
 		if err := fs.Parse(rest); err != nil {
 			return err
 		}
 		if strings.TrimSpace(*out) == "" {
-			return errors.New("مسیر فایل خروجی (--out) را مشخص کنید")
+			return errors.New("specify the output file path (--out)")
 		}
 		pass := *password
 		if pass == "" {
-			pass = readPassword("رمز عبور بکاپ: ")
+			pass = readPassword("Backup password: ")
 		}
 		if len(pass) < 10 {
-			return errors.New("رمز عبور بکاپ باید حداقل ۱۰ کاراکتر باشد")
+			return errors.New("the backup password must be at least 10 characters long")
 		}
 		st, err := store.Open(*dataDir)
 		if err != nil {
@@ -567,7 +566,7 @@ func cmdBackup(args []string) error {
 		}
 		state := st.View()
 		if state.Settings.AdminHash == "" {
-			return errors.New("پنل هنوز راه‌اندازی نشده است")
+			return errors.New("the panel is not initialized yet")
 		}
 		data, err := backup.Encrypt(state, pass)
 		if err != nil {
@@ -582,22 +581,22 @@ func cmdBackup(args []string) error {
 			return err
 		}
 		st.Audit(model.AuditEntry{User: "cli", Action: "backup.export", Detail: *out})
-		fmt.Printf("بکاپ رمزنگاری‌شده ساخته شد: %s (%d بایت، %d نود، %d تونل)\n", *out, len(data), len(state.Nodes), len(state.Tunnels))
+		fmt.Printf("Encrypted backup created: %s (%d bytes, %d nodes, %d tunnels)\n", *out, len(data), len(state.Nodes), len(state.Tunnels))
 		return nil
 	case "import":
 		fs := newFlagSet("backup import")
-		dataDir := fs.String("data-dir", config.DefaultDataDir(), "پوشه داده")
-		in := fs.String("in", "", "مسیر فایل بکاپ")
-		password := fs.String("password", "", "رمز عبور بکاپ")
+		dataDir := fs.String("data-dir", config.DefaultDataDir(), "data directory")
+		in := fs.String("in", "", "backup file path")
+		password := fs.String("password", "", "backup password")
 		if err := fs.Parse(rest); err != nil {
 			return err
 		}
 		if strings.TrimSpace(*in) == "" {
-			return errors.New("مسیر فایل ورودی (--in) را مشخص کنید")
+			return errors.New("specify the input file path (--in)")
 		}
 		pass := *password
 		if pass == "" {
-			pass = readPassword("رمز عبور بکاپ: ")
+			pass = readPassword("Backup password: ")
 		}
 		data, err := os.ReadFile(*in)
 		if err != nil {
@@ -609,7 +608,7 @@ func cmdBackup(args []string) error {
 		}
 		state := env.State
 		if state.Settings.Role != "" && state.Settings.Role != model.RoleHub {
-			return errors.New("این بکاپ مربوط به نود خارجی است و روی پنل قابل بازگردانی نیست")
+			return errors.New("this backup belongs to a foreign node and cannot be restored on the panel")
 		}
 		st, err := store.Open(*dataDir)
 		if err != nil {
@@ -620,7 +619,7 @@ func cmdBackup(args []string) error {
 		pre := filepath.Join(bdir, "pre-restore-"+time.Now().UTC().Format("20060102-150405")+".svpnbk")
 		if st.Settings().AdminHash != "" {
 			if err := backup.WriteFile(pre, st.View(), pass); err != nil {
-				return fmt.Errorf("ذخیره بکاپ ایمنی پیش از بازگردانی ناموفق بود: %w", err)
+				return fmt.Errorf("saving the safety backup before restore failed: %w", err)
 			}
 		}
 		if err := st.Restore(state); err != nil {
@@ -631,12 +630,12 @@ func cmdBackup(args []string) error {
 		}
 		st.Audit(model.AuditEntry{User: "cli", Action: "backup.import", Detail: *in})
 		after := st.View()
-		fmt.Printf("بکاپ بازگردانی شد: %d نود، %d تونل\n", len(after.Nodes), len(after.Tunnels))
-		fmt.Printf("بکاپ ایمنی از وضعیت قبلی: %s\n", pre)
-		fmt.Println("اگر سرویس پنل در حال اجراست، آن را ریاستارت کنید تا وضعیت جدید بارگذاری شود.")
+		fmt.Printf("Backup restored: %d nodes, %d tunnels\n", len(after.Nodes), len(after.Tunnels))
+		fmt.Printf("Safety backup of the previous state: %s\n", pre)
+		fmt.Println("If the panel service is running, restart it to load the restored state.")
 		return nil
 	default:
-		return fmt.Errorf("زیرفرمان ناشناخته backup: %s", sub)
+		return fmt.Errorf("unknown backup subcommand: %s", sub)
 	}
 }
 
@@ -654,8 +653,8 @@ func readPassword(prompt string) string {
 
 func cmdStatus(args []string) error {
 	fs := newFlagSet("status")
-	dataDir := fs.String("data-dir", config.DefaultDataDir(), "پوشه داده")
-	asJSON := fs.Bool("json", false, "خروجی JSON")
+	dataDir := fs.String("data-dir", config.DefaultDataDir(), "data directory")
+	asJSON := fs.Bool("json", false, "JSON output")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
@@ -704,20 +703,20 @@ func cmdStatus(args []string) error {
 		return enc.Encode(out)
 	}
 	fmt.Printf("%s %s\n", version.ProductName, version.Version)
-	fmt.Printf("نقش: %s | راه‌اندازی‌شده: %s | حالت آزمایشی: %s\n", s.Role, yesNo(s.AdminHash != ""), yesNo(s.DryRun))
-	fmt.Printf("پوشه داده: %s\n", st.Dir())
+	fmt.Printf("Role: %s | Initialized: %s | Dry-run: %s\n", s.Role, yesNo(s.AdminHash != ""), yesNo(s.DryRun))
+	fmt.Printf("Data directory: %s\n", st.Dir())
 	if s.Role == model.RoleHub {
-		fmt.Printf("آدرس پنل: %s\n", panelURL(s))
-		fmt.Printf("مدیر: %s | آی‌پی عمومی: %s\n", firstNonEmpty(s.AdminUser, "—"), firstNonEmpty(s.PublicIP, "—"))
-		fmt.Printf("سرورهای خارجی: %d (%d آنلاین)\n", len(state.Nodes), online)
-		fmt.Printf("تونل‌ها: %d (فعال: %d، متوقف: %d، هشدار/خطا: %d)\n", len(state.Tunnels), running, stopped, other)
+		fmt.Printf("Panel URL: %s\n", panelURL(s))
+		fmt.Printf("Admin: %s | Public IP: %s\n", firstNonEmpty(s.AdminUser, "-"), firstNonEmpty(s.PublicIP, "-"))
+		fmt.Printf("Foreign servers: %d (%d online)\n", len(state.Nodes), online)
+		fmt.Printf("Tunnels: %d (running: %d, stopped: %d, warning/error: %d)\n", len(state.Tunnels), running, stopped, other)
 		for _, t := range state.Tunnels {
-			fmt.Printf("  - %s [%s] روی %s:%d → %s (%s)\n", t.Name, t.Engine, firstNonEmpty(s.PublicIP, t.HubPublicIP, "?"), t.PublicPort, firstNonEmpty(t.TargetHost, "127.0.0.1")+":"+strconv.Itoa(t.TargetPort), t.Status)
+			fmt.Printf("  - %s [%s] on %s:%d -> %s (%s)\n", t.Name, t.Engine, firstNonEmpty(s.PublicIP, t.HubPublicIP, "?"), t.PublicPort, firstNonEmpty(t.TargetHost, "127.0.0.1")+":"+strconv.Itoa(t.TargetPort), t.Status)
 		}
 	} else {
-		fmt.Printf("نود: %s (%s) | آی‌پی عمومی: %s\n", firstNonEmpty(s.NodeName, "—"), firstNonEmpty(s.NodeID, "—"), firstNonEmpty(s.PublicIP, "—"))
-		fmt.Printf("شنود عامل: %s\n", firstNonEmpty(s.AgentListen, ":8443"))
-		fmt.Printf("تونل‌های اعمال‌شده: %d (فعال: %d)\n", len(state.AppliedTunnels), runningApplied(state.AppliedTunnels))
+		fmt.Printf("Node: %s (%s) | Public IP: %s\n", firstNonEmpty(s.NodeName, "-"), firstNonEmpty(s.NodeID, "-"), firstNonEmpty(s.PublicIP, "-"))
+		fmt.Printf("Agent listener: %s\n", firstNonEmpty(s.AgentListen, ":8443"))
+		fmt.Printf("Applied tunnels: %d (active: %d)\n", len(state.AppliedTunnels), runningApplied(state.AppliedTunnels))
 	}
 	return nil
 }
@@ -745,9 +744,9 @@ func panelURL(s model.Settings) string {
 
 func yesNo(b bool) string {
 	if b {
-		return "بله"
+		return "yes"
 	}
-	return "خیر"
+	return "no"
 }
 
 func firstNonEmpty(vals ...string) string {
@@ -763,9 +762,9 @@ func firstNonEmpty(vals ...string) string {
 
 func cmdResetPassword(args []string) error {
 	fs := newFlagSet("reset-password")
-	dataDir := fs.String("data-dir", config.DefaultDataDir(), "پوشه داده")
-	password := fs.String("password", "", "رمز عبور جدید (حداقل ۱۰ کاراکتر)")
-	randomPass := fs.Bool("random-password", false, "ساخت رمز عبور تصادفی")
+	dataDir := fs.String("data-dir", config.DefaultDataDir(), "data directory")
+	password := fs.String("password", "", "new password (at least 10 characters)")
+	randomPass := fs.Bool("random-password", false, "generate a random password")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
@@ -775,17 +774,17 @@ func cmdResetPassword(args []string) error {
 	}
 	cur := st.Settings()
 	if cur.Role != model.RoleHub || cur.AdminHash == "" {
-		return errors.New("این پوشه داده یک پنل راه‌اندازی‌شده نیست")
+		return errors.New("this data directory is not an initialized panel")
 	}
 	pass := *password
 	if pass == "" && !*randomPass {
-		pass = readPassword("رمز عبور جدید (حداقل ۱۰ کاراکتر): ")
+		pass = readPassword("New password (at least 10 characters): ")
 	}
 	if pass == "" || *randomPass {
 		pass = auth.RandomPassword()
 	}
 	if len(pass) < 10 {
-		return errors.New("رمز عبور جدید باید حداقل ۱۰ کاراکتر باشد")
+		return errors.New("the new password must be at least 10 characters long")
 	}
 	hash, err := auth.HashPassword(pass)
 	if err != nil {
@@ -797,11 +796,11 @@ func cmdResetPassword(args []string) error {
 	}); err != nil {
 		return err
 	}
-	st.Audit(model.AuditEntry{User: "cli", Action: "account.password.reset", Target: cur.AdminUser, Detail: "بازنشانی رمز عبور از خط فرمان"})
-	fmt.Printf("رمز عبور مدیر «%s» تغییر کرد.\nنام کاربری: %s\nرمز عبور جدید: %s\n", cur.AdminUser, cur.AdminUser, pass)
+	st.Audit(model.AuditEntry{User: "cli", Action: "account.password.reset", Target: cur.AdminUser, Detail: "password reset from the command line"})
+	fmt.Printf("The admin password for %q was changed.\nUsername: %s\nNew password: %s\n", cur.AdminUser, cur.AdminUser, pass)
 	absDir := ensureAbs(*dataDir)
 	credPath := filepath.Join(absDir, credentialsFile)
-	_ = os.WriteFile(credPath, []byte(fmt.Sprintf("نام کاربری: %s\nرمز عبور: %s\nتغییر یافته در: %s\n", cur.AdminUser, pass, time.Now().UTC().Format(time.RFC3339))), 0o600)
+	_ = os.WriteFile(credPath, []byte(fmt.Sprintf("Username: %s\nPassword: %s\nChanged at: %s\n", cur.AdminUser, pass, time.Now().UTC().Format(time.RFC3339))), 0o600)
 	return nil
 }
 
@@ -809,7 +808,7 @@ func cmdResetPassword(args []string) error {
 
 func cmdShowURL(args []string) error {
 	fs := newFlagSet("show-panel-url")
-	dataDir := fs.String("data-dir", config.DefaultDataDir(), "پوشه داده")
+	dataDir := fs.String("data-dir", config.DefaultDataDir(), "data directory")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
@@ -819,14 +818,14 @@ func cmdShowURL(args []string) error {
 	}
 	s := st.Settings()
 	if s.Role != model.RoleHub {
-		return errors.New("این پوشه داده مربوط به پنل مرکزی نیست")
+		return errors.New("this data directory does not belong to the central panel")
 	}
 	base := panelURL(s)
 	fmt.Println(base)
 	if s.AdminHash == "" {
-		fmt.Printf("پنل هنوز راه‌اندازی نشده است. آدرس راه‌اندازی اولیه: %ssetup\n", base)
+		fmt.Printf("The panel is not initialized yet. Initial setup URL: %ssetup\n", base)
 		if code := strings.TrimSpace(readTrim(filepath.Join(st.Dir(), "setup-code.txt"))); code != "" {
-			fmt.Printf("کد راه‌اندازی اولیه: %s\n", code)
+			fmt.Printf("Initial setup code: %s\n", code)
 		}
 	}
 	return nil
