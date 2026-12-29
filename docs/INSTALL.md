@@ -34,19 +34,23 @@
 
 ## نصب سریع سرور ایران (Hub)
 
-روی سرور ایران:
+روی سرور ایران (IP عمومی خودکار تشخیص داده می‌شود و در ترمینال برای تأیید پرسیده می‌شود؛ نیازی به ویرایش دستور نیست):
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/behnammasoomi/speedvpntunell/main/scripts/install.sh \
-  | sudo bash -s -- hub --public-ip <IRAN_IP> --panel-port 8080 --random-password
+  | sudo bash -s -- hub --panel-port 8080 --random-password
 ```
 
-مثال واقعی:
+نصب‌کننده IP عمومی را با `api.ipify.org` (و در صورت خطا `ifconfig.me` و سپس `icanhazip.com`) تشخیص می‌دهد و نمایش می‌دهد؛ با زدن **Enter** همان IP ثبت می‌شود و اگر IP دیگری مدنظر دارید آن را تایپ می‌کنید. در اجرای غیرتعاملی (بدون ترمینال) همان IP شناسایی‌شده بدون پرسش استفاده می‌شود و اگر تشخیص ممکن نباشد، نصب با پیام روشن متوقف می‌شود.
+
+اگر می‌خواهید از ابتدا IP مشخص باشد، `--public-ip` را اضافه کنید (در این حالت هیچ پرسشی پرسیده نمی‌شود؛ فقط خود IP را بنویسید و هرگز `<>` تایپ نکنید چون در Bash به معنی تغییر مسیر ورودی است):
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/behnammasoomi/speedvpntunell/main/scripts/install.sh \
   | sudo bash -s -- hub --public-ip 203.0.113.10 --panel-port 8080 --random-password
 ```
+
+> اگر سرور پشت NAT است و IP خروجی با IP عمومی آن تفاوت دارد، در پرسش نصب IP عمومی واقعی را تایپ کنید. این مقدار بعداً از بخش «تنظیمات» پنل هم قابل تغییر است.
 
 اسکریپت این کارها را انجام می‌دهد:
 
@@ -54,7 +58,7 @@ curl -fsSL https://raw.githubusercontent.com/behnammasoomi/speedvpntunell/main/s
 2. نصب موتورها در `/usr/local/bin`:
    - `frps` (و `frpc`) از مخزن رسمی fatedier/frp نسخهٔ `0.72.1` یا آخرین نسخه
    - `backhaul` از مخزن musixal/backhaul
-   - `xray` از مخزن XTLS/Xray-core (برای Xray Reality در سمت نود لازم است؛ روی هاب هم نصب می‌شود)
+   - `xray` از مخزن XTLS/Xray-core (برای Xray Reality فقط در سمت نود لازم است و روی هاب نصب نمی‌شود)
 3. آماده‌سازی شبکه: `/etc/sysctl.d/99-speedvpntunell.conf` با `net.ipv4.ip_forward = 1` و `/etc/modules-load.d/speedvpntunell.conf` با `ip_gre` و `gre`.
 4. راه‌اندازی اولیه با `speedvpntunell init --data-dir /etc/speedvpntunell --panel-port 8080 --agent-port 8443 --random-password` (اگر کاربر `--password` نداده باشد). خروجی شامل نام کاربری مدیر و رمز تصادفی است که در `/etc/speedvpntunell/initial-credentials.txt` هم ذخیره می‌شود.
 5. ساخت و فعال‌سازی سرویس `speedvpntunell.service` با دستور `speedvpntunell serve --data-dir /etc/speedvpntunell`.
@@ -72,7 +76,7 @@ sudo cat /etc/speedvpntunell/initial-credentials.txt
 
 | گزینه | پیش‌فرض | توضیح |
 |---|---|---|
-| `--public-ip IP` | — | IP عمومی سرور ایران |
+| `--public-ip IP` | تشخیص خودکار + پرسش تأیید | IP عمومی سرور ایران؛ در صورت نبود، خودکار تشخیص داده می‌شود و در ترمینال پرسیده می‌شود |
 | `--panel-port PORT` | `8080` | پورت شنود پنل |
 | `--panel-path PATH` | `panel` | مسیر URL پنل (`[a-z0-9_-]{4,32}`) |
 | `--listen ADDR` | `0.0.0.0` | آدرس شنود پنل (در فایل `state.json` ذخیره می‌شود) |
@@ -101,18 +105,29 @@ sudo cat /etc/speedvpntunell/initial-credentials.txt
 
 ## نصب سرور خارجی (Agent)
 
-روش توصیه‌شده: در پنل به **سرورهای خارجی** بروید، سرور را اضافه کنید و دکمهٔ **«دستور نصب عامل»** را کپی کنید. نمونهٔ دستور تولیدشده توسط پنل:
+**روش تعاملی (بدون ویرایش دستور):** روی سرور خارجی فقط این را اجرا کنید؛ نصب‌کننده توکن عامل را می‌پرسد، شناسه/نام نود و آدرس پنل مرکزی را به‌صورت اختیاری می‌پرسد، IP عمومی را خودکار تشخیص می‌دهد و برای تأیید نمایش می‌دهد:
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/behnammasoomi/speedvpntunell/main/scripts/install.sh \
+  | sudo bash -s -- agent
+```
+
+توکن عامل را از پنل (بخش **سرورهای خارجی** → افزودن سرور → «دستور نصب عامل») کپی کنید. IP شناسایی‌شده باید IP عمومی سرور خارجی باشد؛ با Enter تأیید کنید یا IP درست را تایپ کنید.
+
+**روش توصیه‌شده (دستور تولیدشده توسط پنل):** در پنل به **سرورهای خارجی** بروید، سرور را اضافه کنید و دکمهٔ **«دستور نصب عامل»** را کپی کنید. پنل همهٔ مقادیر را داخل دستور قرار می‌دهد، پس هیچ سؤالی پرسیده نمی‌شود. نمونهٔ دستور تولیدشده توسط پنل:
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/behnammasoomi/speedvpntunell/main/scripts/install.sh \
   | sudo bash -s -- agent \
-      --token '<AGENT_TOKEN>' \
-      --node-id '<NODE_ID>' \
-      --node-name '<NODE_NAME>' \
-      --public-ip <FOREIGN_IP> \
+      --token 'AGENT_TOKEN' \
+      --node-id 'NODE_ID' \
+      --node-name 'NODE_NAME' \
+      --public-ip FOREIGN_IP \
       --listen :8443 \
-      --hub-url 'http://<IRAN_IP>:8080/panel/'
+      --hub-url 'http://IRAN_IP:8080/panel/'
 ```
+
+> در این نمونه `AGENT_TOKEN`، `NODE_ID`، `NODE_NAME`، `FOREIGN_IP` و `IRAN_IP` جای‌نگهدار هستند (بدون `<>`)؛ دکمهٔ «دستور نصب عامل» در پنل همین دستور را با مقادیر واقعی می‌سازد.
 
 اسکریپت:
 
@@ -125,7 +140,7 @@ curl -fsSL https://raw.githubusercontent.com/behnammasoomi/speedvpntunell/main/s
 
 > پورت عامل را در فایروال ابری فقط برای IP سرور ایران باز بگذارید. عامل با TLS self-signed (تولید خودکار در اولین اجرا) و توکن Bearer کار می‌کند.
 
-> در صورت تمایل می‌توانید روی سرور خارجی پورت دیگری بدهید: `--listen :9443`؛ سپس در پنل آدرس عامل را `https://<FOREIGN_IP>:9443` وارد کنید.
+> در صورت تمایل می‌توانید روی سرور خارجی پورت دیگری بدهید: `--listen :9443`؛ سپس در پنل آدرس عامل را `https://FOREIGN_IP:9443` وارد کنید.
 
 ---
 
@@ -135,14 +150,14 @@ curl -fsSL https://raw.githubusercontent.com/behnammasoomi/speedvpntunell/main/s
 
 1. سرویس را اجرا کنید: `sudo systemctl start speedvpntunell`
 2. کد راه‌اندازی اولیه در `/etc/speedvpntunell/setup-code.txt` و در لاگ سرویس (`journalctl -u speedvpntunell -n 50`) نوشته شده است.
-3. مرورگر را باز کنید: `http://<IRAN_IP>:8080/panel/` → به‌صورت خودکار به `/panel/setup` هدایت می‌شوید.
+3. مرورگر را باز کنید: `http://IRAN_IP:8080/panel/` → به‌صورت خودکار به `/panel/setup` هدایت می‌شوید.
 4. کد راه‌اندازی، نام کاربری مدیر و رمز عبور قوی (حداقل ۱۰ کاراکتر) را وارد کنید.
 5. پس از ساخت حساب، فایل `setup-code.txt` حذف می‌شود و وارد پنل می‌شوید.
 
 یا از CLI:
 
 ```bash
-sudo speedvpntunell init --data-dir /etc/speedvpntunell --public-ip <IRAN_IP> --panel-port 8080 --random-password
+sudo speedvpntunell init --data-dir /etc/speedvpntunell --public-ip IRAN_IP --panel-port 8080 --random-password
 ```
 
 ---
@@ -202,7 +217,7 @@ sudo modprobe ip_gre || true
 sudo modprobe gre || true
 
 # 4) راه‌اندازی پنل روی هاب
-sudo speedvpntunell init --data-dir /etc/speedvpntunell --public-ip <IRAN_IP> --panel-port 8080 --random-password
+sudo speedvpntunell init --data-dir /etc/speedvpntunell --public-ip IRAN_IP --panel-port 8080 --random-password
 
 # 5) سرویس systemd (نمونه در ادامه)
 sudo systemctl daemon-reload
@@ -289,7 +304,7 @@ sudo journalctl -u speedvpntunell -f
 ```bash
 sudo ufw allow 8080/tcp
 sudo ufw allow 2022/tcp          # پورت عمومی تونل SSH
-sudo ufw allow proto gre from <NODE_IP>
+sudo ufw allow proto gre from NODE_IP
 ```
 
 نمونه firewalld روی نود:

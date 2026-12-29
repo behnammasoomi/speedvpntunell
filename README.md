@@ -96,11 +96,15 @@
 
 ### ۱) نصب پنل روی سرور ایران (Hub)
 
-روی سرور ایران این دستور را اجرا کنید (آی‌پی عمومی سرور ایران را جایگزین کنید):
+روی سرور ایران این دستور را اجرا کنید (نیازی به ویرایش دستور یا نوشتن IP نیست):
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/behnammasoomi/speedvpntunell/main/scripts/install.sh | sudo bash -s -- hub --public-ip <IRAN_SERVER_IP> --panel-port 8080 --random-password
+curl -fsSL https://raw.githubusercontent.com/behnammasoomi/speedvpntunell/main/scripts/install.sh | sudo bash -s -- hub --panel-port 8080 --random-password
 ```
+
+نصب‌کننده IP عمومی سرور را خودکار تشخیص می‌دهد و در ترمینال از شما می‌پرسد: با زدن **Enter** همان IP شناسایی‌شده ثبت می‌شود و اگر IP دیگری مدنظر دارید (مثلاً سرور پشت NAT است) آن را تایپ می‌کنید. در اجرای بدون ترمینال (غیرتعاملی) همان IP شناسایی‌شده بدون پرسش استفاده می‌شود. اگر از قبل می‌دانید کدام IP را می‌خواهید، می‌توانید `--public-ip 203.0.113.10` را هم اضافه کنید تا پرسشی پرسیده نشود (این مقدار بعداً از بخش «تنظیمات» پنل هم قابل تغییر است).
+
+> ⚠️ در دستورهای این راهنما هرگز علامت‌های `<>` را تایپ نکنید؛ در Bash علامت `<` به معنی تغییر مسیر ورودی است و خطای `No such file or directory` می‌دهد. اگر IP را دستی می‌نویسید، فقط خود IP را بنویسید؛ مثلاً `--public-ip 203.0.113.10`.
 
 این دستور به‌صورت خودکار:
 
@@ -118,13 +122,13 @@ sudo speedvpntunell show-panel-url
 sudo cat /etc/speedvpntunell/initial-credentials.txt
 ```
 
-آدرس پنل به‌صورت پیش‌فرض: `http://<IRAN_SERVER_IP>:8080/panel/`
+آدرس پنل به‌صورت پیش‌فرض: `http://IRAN_SERVER_IP:8080/panel/`
 
 گزینه‌های پرکاربرد حالت `hub`:
 
 | گزینه | پیش‌فرض | توضیح |
 |---|---|---|
-| `--public-ip IP` | — | آی‌پی عمومی سرور ایران (برای ساخت لینک Xray و راهنمایی‌ها) |
+| `--public-ip IP` | تشخیص خودکار + پرسش تأیید | آی‌پی عمومی سرور ایران؛ اگر ندهید خودکار تشخیص داده می‌شود و در ترمینال تأیید می‌گیرید |
 | `--panel-port PORT` | `8080` | پورت وب پنل |
 | `--panel-path PATH` | `panel` | مسیر URL پنل (حداقل ۴ کاراکتر `a-z0-9_-`) |
 | `--listen ADDR` | `0.0.0.0` | آدرس شنود پنل |
@@ -142,11 +146,19 @@ sudo cat /etc/speedvpntunell/initial-credentials.txt
 
 ### ۲) نصب عامل روی سرور خارجی (Node)
 
-بهترین روش: در پنل به بخش **«سرورهای خارجی»** بروید، روی «افزودن سرور خارجی» بزنید، نام و IP عمومی سرور خارجی را وارد کنید و سپس دکمهٔ **«دستور نصب عامل»** را کپی کرده و روی سرور خارجی با `sudo` اجرا کنید. این دستور دقیقاً به این شکل است:
+**روش اول (تعاملی، بدون ویرایش دستور):** روی سرور خارجی این دستور را اجرا کنید و نصب‌کننده موارد لازم را از شما می‌پرسد (توکن عامل، شناسه و نام نود، آدرس پنل مرکزی) و IP عمومی را خودکار تشخیص داده و برای تأیید نشان می‌دهد:
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/behnammasoomi/speedvpntunell/main/scripts/install.sh | sudo bash -s -- agent --token '<AGENT_TOKEN>' --node-id '<NODE_ID>' --node-name '<NODE_NAME>' --public-ip <FOREIGN_SERVER_IP> --listen :8443 --hub-url 'http://<IRAN_SERVER_IP>:8080/panel/'
+curl -fsSL https://raw.githubusercontent.com/behnammasoomi/speedvpntunell/main/scripts/install.sh | sudo bash -s -- agent
 ```
+
+**روش دوم (توصیه‌شده):** در پنل به بخش **«سرورهای خارجی»** بروید، روی «افزودن سرور خارجی» بزنید، نام و IP عمومی سرور خارجی را وارد کنید و سپس دکمهٔ **«دستور نصب عامل»** را کپی کرده و روی سرور خارجی با `sudo` اجرا کنید. پنل همهٔ مقادیر (توکن، شناسه نود، نام، IP عمومی و آدرس هاب) را داخل دستور قرار می‌دهد، بنابراین نصب‌کننده هیچ سؤالی نمی‌پرسد. شکل این دستور:
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/behnammasoomi/speedvpntunell/main/scripts/install.sh | sudo bash -s -- agent --token 'AGENT_TOKEN' --node-id 'NODE_ID' --node-name 'NODE_NAME' --public-ip FOREIGN_SERVER_IP --listen :8443 --hub-url 'http://IRAN_SERVER_IP:8080/panel/'
+```
+
+> مقادیر `AGENT_TOKEN`، `NODE_ID`، `NODE_NAME`، `FOREIGN_SERVER_IP` و `IRAN_SERVER_IP` جای‌نگهدار هستند (بدون `<>`)؛ دکمهٔ «دستور نصب عامل» در پنل همان دستور را با مقادیر واقعی می‌سازد. در روش تعاملی، توکن را از همان بخش پنل کپی کنید و IP عمومی سرور خارجی هم خودکار تشخیص داده می‌شود.
 
 نصب‌کننده در حالت `agent`:
 
@@ -175,7 +187,7 @@ curl -fsSL https://raw.githubusercontent.com/behnammasoomi/speedvpntunell/main/s
 نسخهٔ خاص یا آینهٔ دلخواه:
 
 ```bash
-SVP_VERSION=v0.1.0 SVP_REPO_SLUG=youruser/yourfork curl -fsSL .../install.sh | sudo bash -s -- hub --public-ip 203.0.113.10
+SVP_VERSION=v0.1.0 SVP_REPO_SLUG=youruser/yourfork curl -fsSL https://raw.githubusercontent.com/youruser/yourfork/main/scripts/install.sh | sudo bash -s -- hub --public-ip 203.0.113.10
 ```
 
 راهنمای گام‌به‌گام نصب: [docs/INSTALL.md](docs/INSTALL.md)
@@ -184,14 +196,14 @@ SVP_VERSION=v0.1.0 SVP_REPO_SLUG=youruser/yourfork curl -fsSL .../install.sh | s
 
 ## فعال‌سازی و اولین تونل
 
-1. **ورود به پنل:** آدرس `http://<IRAN_SERVER_IP>:8080/panel/` را باز کنید و با نام کاربری و رمز عبور مدیر وارد شوید (رمز از `initial-credentials.txt` یا خروجی نصب).
+1. **ورود به پنل:** آدرس `http://IRAN_SERVER_IP:8080/panel/` را باز کنید و با نام کاربری و رمز عبور مدیر وارد شوید (رمز از `initial-credentials.txt` یا خروجی نصب).
 2. **بررسی عیب‌یابی:** صفحهٔ «عیب‌یابی سیستم» وضعیت هسته، ماژول GRE، فعال بودن `ip_forward`، باینری‌های موتورها و دسترسی به عامل‌ها را نشان می‌دهد.
-3. **افزودن سرور خارجی:** در «سرورهای خارجی» → «افزودن سرور خارجی»؛ نام، IP عمومی و در صورت نیاز آدرس عامل (`https://<IP>:8443`) و توکن را مشخص کنید. (پورت پیش‌فرض عامل `8443` است و توکن به‌صورت خودکار تولید می‌شود.)
+3. **افزودن سرور خارجی:** در «سرورهای خارجی» → «افزودن سرور خارجی»؛ نام، IP عمومی و در صورت نیاز آدرس عامل (`https://NODE_IP:8443`) و توکن را مشخص کنید. (پورت پیش‌فرض عامل `8443` است و توکن به‌صورت خودکار تولید می‌شود.)
 4. **اجرای دستور نصب عامل روی سرور خارجی:** «دستور نصب عامل» را کپی و روی سرور خارجی اجرا کنید.
 5. **بررسی اتصال:** در پنل روی «بررسی اتصال» همان سرور بزنید تا وضعیت آنلاین و متریک‌ها نمایش داده شود.
 6. **ساخت تونل:** در «تونل‌ها» → «تونل جدید»؛ موتور (مثلاً `gre-frp`)، پروتکل (`tcp`/`udp`)، پورت عمومی روی سرور ایران (مثلاً `2022`)، پورت مقصد روی سرور خارجی (مثلاً `22`) و در صورت نیاز میزبان مقصد را وارد کنید. GRE، پورت کنترل و رمز تونل به‌صورت خودکار پر می‌شوند.
 7. **راه‌اندازی:** تونل را ذخیره و «راه‌اندازی» (Apply) کنید. اگر «راه‌اندازی خودکار» فعال باشد، پس از ذخیره به‌صورت خودکار اعمال می‌شود. وضعیت تونل باید `running` شود.
-8. **اتصال کاربر:** کاربران به `<IRAN_SERVER_IP>:<PUBLIC_PORT>` وصل می‌شوند. مثلاً برای SSH: `ssh -p 2022 user@<IRAN_SERVER_IP>`.
+8. **اتصال کاربر:** کاربران به `IRAN_SERVER_IP:PUBLIC_PORT` وصل می‌شوند. مثلاً برای SSH: `ssh -p 2022 user@IRAN_SERVER_IP`.
 9. **تونل Xray:** اگر موتور `xray` را انتخاب کنید، پورت عمومی روی ایران به VLESS Reality روی سرور خارج رله می‌شود و لینک `vless://...` با `sni`، `public_key`، `short_id` و `flow` در پنل نمایش داده می‌شود؛ همان لینک را در کلاینت (v2rayN، sing-box، Streisand، Hiddify و...) وارد کنید.
 
 راهنمای کامل CLI و API در صورت نیاز به اتوماسیون: [docs/CLI.md](docs/CLI.md)
@@ -291,7 +303,7 @@ sudo speedvpntunell show-panel-url --data-dir /etc/speedvpntunell
 | مشکل | بررسی/راه‌حل |
 |---|---|
 | پنل باز نمی‌شود | `systemctl status speedvpntunell` و `journalctl -u speedvpntunell -n 100 --no-pager`؛ باز بودن پورت `8080/tcp` در فایروال محلی و ابری؛ `curl -I http://127.0.0.1:8080/panel/` روی خود سرور. |
-| نود آفلاین است | سرویس عامل: `systemctl status speedvpntunell-agent`؛ باز بودن پورت `8443/tcp` فقط برای IP ایران؛ `curl -k https://<NODE_IP>:8443/agent/v1/health`؛ درست بودن `agent_url` و توکن در پنل. |
+| نود آفلاین است | سرویس عامل: `systemctl status speedvpntunell-agent`؛ باز بودن پورت `8443/tcp` فقط برای IP ایران؛ `curl -k https://NODE_IP:8443/agent/v1/health`؛ درست بودن `agent_url` و توکن در پنل. |
 | تونل `degraded` می‌شود | یعنی یک سمت (معمولاً نود خارجی) خطا داده یا در دسترس نیست؛ پیام وضعیت (`status_message`) را در پنل و لاگ‌ها را ببینید. |
 | GRE برقرار نمی‌شود | ماژول‌های `ip_gre`/`gre` و `net.ipv4.ip_forward=1` را بررسی کنید؛ پروتکل 47 (GRE) بین دو IP باید در فایروال ابری/سرور هر دو طرف باز باشد؛ `ip -s tunnel show` و `ping <IP GRE طرف مقابل>` از روی تونل. |
 | `frps`/`backhaul`/`xray` پیدا نمی‌شود | در «تنظیمات» مسیر باینری‌ها را بررسی کنید یا با `--force-engines` دوباره نصب کنید. |

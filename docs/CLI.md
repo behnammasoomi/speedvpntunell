@@ -49,7 +49,7 @@ sudo speedvpntunell init --data-dir /etc/speedvpntunell --public-ip 203.0.113.10
 ```bash
 # ذخیره تنظیمات (برای نصب‌کننده و systemd)
 sudo speedvpntunell agent --save-only --data-dir /etc/speedvpntunell \
-  --token '<AGENT_TOKEN>' --node-id '<NODE_ID>' --node-name 'Germany 1' \
+  --token 'AGENT_TOKEN' --node-id 'NODE_ID' --node-name 'Germany 1' \
   --public-ip 198.51.100.20 --listen :8443 --hub-url 'http://203.0.113.10:8080/panel/'
 
 # اجرای واقعی (بدون فلگ‌ها؛ مقادیر از state.json خوانده می‌شود)

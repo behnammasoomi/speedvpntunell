@@ -62,6 +62,84 @@ info() { printf '    %s\n' "$*"; }
 warn() { printf '\033[1;33m[هشدار] %s\033[0m\n' "$*" >&2; }
 die() { printf '\033[1;31m[خطا] %s\033[0m\n' "$*" >&2; exit 1; }
 
+# interactive returns success when the script can talk to a terminal. It must
+# use /dev/tty because when the installer is piped (curl | bash) stdin is the
+# script itself, not the user's keyboard.
+interactive() { ( : </dev/tty >/dev/tty ) 2>/dev/null; }
+
+# ask PROMPT [DEFAULT] writes the prompt to the terminal and prints the answer
+# (or DEFAULT when the answer is empty or no terminal is available).
+ask() {
+  local prompt="$1" def="${2:-}" ans=""
+  if interactive; then
+    if [ -n "$def" ]; then
+      printf '    %s [%s]: ' "$prompt" "$def" > /dev/tty
+    else
+      printf '    %s: ' "$prompt" > /dev/tty
+    fi
+    IFS= read -r ans < /dev/tty || true
+  fi
+  [ -n "$ans" ] || ans="$def"
+  printf '%s' "$ans"
+}
+
+is_ipv4() {
+  local ip="$1" o
+  [[ "$ip" =~ ^([0-9]{1,3}\.){3}[0-9]{1,3}$ ]] || return 1
+  local IFS=.
+  for o in $ip; do
+    [ "$o" -le 255 ] || return 1
+  done
+  return 0
+}
+
+detect_public_ip() {
+  local ip=""
+  if command -v curl >/dev/null 2>&1; then
+    ip="$(curl -4 -fsS --max-time 8 https://api.ipify.org 2>/dev/null || true)"
+    [ -n "$ip" ] || ip="$(curl -4 -fsS --max-time 8 https://ifconfig.me/ip 2>/dev/null || true)"
+    [ -n "$ip" ] || ip="$(curl -4 -fsS --max-time 8 https://icanhazip.com 2>/dev/null || true)"
+  elif command -v wget >/dev/null 2>&1; then
+    ip="$(wget -4 -qO- -T 8 https://api.ipify.org 2>/dev/null || true)"
+  fi
+  ip="$(printf '%s' "$ip" | tr -d '[:space:]')"
+  if is_ipv4 "$ip"; then printf '%s' "$ip"; fi
+}
+
+# resolve_public_ip LABEL fills the global PUBLIC_IP when it was not passed as
+# --public-ip: in an interactive terminal it auto-detects the address and asks
+# for confirmation (or lets the user type another one); without a terminal it
+# uses the detected address when available.
+resolve_public_ip() {
+  local label="$1" detected=""
+  if [ -n "$PUBLIC_IP" ]; then
+    PUBLIC_IP="$(printf '%s' "$PUBLIC_IP" | tr -d '[:space:]')"
+    is_ipv4 "$PUBLIC_IP" || die "آی‌پی عمومی نامعتبر است: ${PUBLIC_IP} (نمونه درست: 203.0.113.10)"
+    return 0
+  fi
+  detected="$(detect_public_ip || true)"
+  if interactive; then
+    say "آی‌پی عمومی ${label}"
+    if [ -n "$detected" ]; then
+      info "آی‌پی عمومی شناسایی‌شده: ${detected}"
+      PUBLIC_IP="$(ask "آی‌پی عمومی ${label} را وارد کنید (Enter = همین IP شناسایی‌شده)" "$detected")"
+    else
+      info "آی‌پی عمومی به‌صورت خودکار شناسایی نشد."
+      PUBLIC_IP="$(ask "آی‌پی عمومی ${label} را وارد کنید (مثلاً 203.0.113.10)" "")"
+    fi
+    while ! is_ipv4 "$PUBLIC_IP"; do
+      warn "آی‌پی واردشده نامعتبر است: '${PUBLIC_IP}'"
+      PUBLIC_IP="$(ask "آی‌پی عمومی معتبر IPv4 برای ${label} وارد کنید" "$detected")"
+    done
+    info "آی‌پی عمومی ثبت‌شده: ${PUBLIC_IP}"
+  elif [ -n "$detected" ]; then
+    PUBLIC_IP="$detected"
+    info "آی‌پی عمومی ${label} به‌صورت خودکار شناسایی شد: ${PUBLIC_IP}"
+  else
+    die "آی‌پی عمومی ${label} شناسایی نشد. لطفاً گزینه --public-ip را با IP واقعی سرور بدهید (مثلاً --public-ip 203.0.113.10) یا نصب را در ترمینال تعاملی اجرا کنید."
+  fi
+}
+
 usage() {
   cat <<'EOF'
 نصب‌کننده SpeedVPN Tunnel Panel
@@ -74,6 +152,13 @@ usage() {
   agent        نصب و راه‌اندازی عامل روی سرور خارجی (خروجی)
   update       به‌روزرسانی باینری پنل و ری‌استارت سرویس نصب‌شده
   uninstall    حذف سرویس‌ها و باینری پنل (داده‌ها حفظ می‌شوند مگر با --purge)
+
+رفتار تعاملی:
+  اگر --public-ip داده نشود، IP عمومی سرور به‌صورت خودکار تشخیص داده می‌شود و در
+  ترمینال برای تأیید یا تغییر پرسیده می‌شود (در اجرای بدون ترمینال، همان IP
+  شناسایی‌شده استفاده می‌شود). در حالت agent اگر توکن داده نشود و ترمینال در
+  دسترس باشد، توکن و اطلاعات اختیاری نود (شناسه، نام، آدرس پنل مرکزی) پرسیده
+  می‌شوند؛ بنابراین اجرای «... | sudo bash -s -- agent» بدون ویرایش دستور کافی است.
 
 گزینه‌های مشترک:
   --data-dir DIR        پوشه داده (پیش‌فرض: /etc/speedvpntunell)
@@ -454,6 +539,9 @@ start_service() { # unit-name
 
 cmd_hub() {
   [ "$(state_role)" != "node" ] || die "پوشه داده ${DATA_DIR} متعلق به عامل یک نود خارجی است؛ برای پنل مرکزی پوشه داده جداگانه یا پیش‌فرض /etc/speedvpntunell بدهید."
+  if ! is_initialized && [ "$NO_INIT" != 1 ]; then
+    resolve_public_ip "سرور ایران (ورودی کاربران)"
+  fi
   require_systemd
   install_binary
   install_engines_hub
@@ -498,8 +586,24 @@ cmd_hub() {
 }
 
 cmd_agent() {
-  [ -n "$AGENT_TOKEN" ] || die "توکن عامل (--token) لازم است. این دستور را از دکمه «دستور نصب عامل» در پنل کپی کنید."
   [ "$(state_role)" != "hub" ] || die "پوشه داده ${DATA_DIR} متعلق به پنل مرکزی است؛ برای عامل یک پوشه داده جداگانه بدهید."
+  if interactive; then
+    say "اطلاعات عامل (سرور خارجی)"
+    if [ -z "$AGENT_TOKEN" ]; then
+      while [ -z "$AGENT_TOKEN" ]; do
+        AGENT_TOKEN="$(ask "توکن عامل (از پنل → سرورهای خارجی → دستور نصب عامل)" "")"
+        AGENT_TOKEN="$(printf '%s' "$AGENT_TOKEN" | tr -d '[:space:]')"
+        [ -n "$AGENT_TOKEN" ] || warn "توکن عامل الزامی است."
+      done
+    fi
+    [ -n "$NODE_ID" ] || NODE_ID="$(ask "شناسه نود از پنل (اختیاری؛ Enter = رد شدن)" "")"
+    [ -n "$NODE_NAME" ] || NODE_NAME="$(ask "نام نمایشی این سرور خارجی (اختیاری؛ Enter = رد شدن)" "")"
+    [ -n "$HUB_URL" ] || HUB_URL="$(ask "آدرس پنل مرکزی برای بررسی دسترس‌پذیری (اختیاری؛ مثلاً http://IRAN_IP:8080/panel/)" "")"
+  fi
+  [ -n "$AGENT_TOKEN" ] || die "توکن عامل (--token) لازم است. این دستور را از دکمه «دستور نصب عامل» در پنل کپی کنید."
+  AGENT_TOKEN="$(printf '%s' "$AGENT_TOKEN" | tr -d '[:space:]')"
+  [ "${#AGENT_TOKEN}" -ge 16 ] || die "توکن عامل باید حداقل ۱۶ کاراکتر باشد."
+  resolve_public_ip "سرور خارجی (خروجی)"
   require_systemd
   install_binary
   install_engines_node

@@ -121,7 +121,7 @@ sudo firewall-cmd --permanent --add-port=2022/tcp && sudo firewall-cmd --reload
 
 ### نود آفلاین است ولی سرویس عامل فعال است.
 - روی سرور خارجی: `sudo systemctl status speedvpntunell-agent` و `sudo journalctl -u speedvpntunell-agent -n 50 --no-pager`.
-- از سرور ایران: `curl -k https://<NODE_IP>:8443/agent/v1/health` (باید `{"ok":true,...}` برگردد).
+- از سرور ایران: `curl -k https://NODE_IP:8443/agent/v1/health` (باید `{"ok":true,...}` برگردد).
 - آدرس عامل ثبت‌شده در پنل (`agent_url`) و توکن عامل (`agent_token`) را با تنظیمات ذخیره‌شده روی نود مقایسه کنید.
 - پورت عامل را در فایروال ابری سرور خارج برای IP سرور ایران باز کنید.
 
