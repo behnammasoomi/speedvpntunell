@@ -46,6 +46,13 @@ type applyResult struct {
 	Node      *model.AgentTunnelStatus `json:"node,omitempty"`
 	NodeError string                   `json:"node_error,omitempty"`
 	Warnings  []string                 `json:"warnings,omitempty"`
+
+	// Evaluated tunnel state; persisted by the caller only after applying
+	// failure hysteresis so a single slow probe never flaps the UI.
+	state   string
+	latency float64
+	rxBytes uint64
+	txBytes uint64
 }
 
 type tunnelView struct {
@@ -136,7 +143,7 @@ func (s *Server) handleTunnelCreate(w http.ResponseWriter, r *http.Request) {
 		s.opMu.Lock()
 		node, ok := s.store.Node(t.NodeID)
 		if ok {
-			ctx, cancel := context.WithTimeout(r.Context(), 25*time.Second)
+			ctx, cancel := context.WithTimeout(r.Context(), 35*time.Second)
 			ar := s.applyTunnelLocked(ctx, t, node)
 			cancel()
 			res = &ar
@@ -185,7 +192,7 @@ func (s *Server) handleTunnelUpdate(w http.ResponseWriter, r *http.Request) {
 	if updated.Enabled && updated.AutoStart {
 		node, ok := s.store.Node(updated.NodeID)
 		if ok {
-			ctx, cancel := context.WithTimeout(r.Context(), 25*time.Second)
+			ctx, cancel := context.WithTimeout(r.Context(), 35*time.Second)
 			ar := s.applyTunnelLocked(ctx, updated, node)
 			cancel()
 			res = &ar
@@ -239,7 +246,7 @@ func (s *Server) handleTunnelApply(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.opMu.Lock()
-	ctx, cancel := context.WithTimeout(r.Context(), 25*time.Second)
+	ctx, cancel := context.WithTimeout(r.Context(), 35*time.Second)
 	res := s.applyTunnelLocked(ctx, t, node)
 	cancel()
 	s.opMu.Unlock()
@@ -291,7 +298,7 @@ func (s *Server) handleTunnelRestart(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := context.WithTimeout(r.Context(), 15*time.Second)
 	warnings := s.stopTunnelLocked(ctx, t, node)
 	cancel()
-	ctx2, cancel2 := context.WithTimeout(r.Context(), 25*time.Second)
+	ctx2, cancel2 := context.WithTimeout(r.Context(), 35*time.Second)
 	res := s.applyTunnelLocked(ctx2, t, node)
 	cancel2()
 	s.opMu.Unlock()
@@ -886,7 +893,7 @@ func (s *Server) applyTunnelLocked(ctx context.Context, t model.Tunnel, node mod
 		return res
 	}
 
-	nctx, cancel := context.WithTimeout(ctx, 15*time.Second)
+	nctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
 	req := model.ApplyRequest{
 		Tunnel:       t,
@@ -1014,6 +1021,19 @@ func (s *Server) stopTunnelLocked(ctx context.Context, t model.Tunnel, node mode
 // refreshTunnelLocked probes the hub side locally and asks the node agent for
 // its view, then persists the merged state. It never starts or stops tunnels.
 func (s *Server) refreshTunnelLocked(ctx context.Context, t model.Tunnel, node model.Node) applyResult {
+	res := s.evaluateTunnelLocked(ctx, t, node, nil, "")
+	if res.state != "" {
+		s.saveTunnelStatus(t.ID, res.state, res.Message, res.latency, res.rxBytes, res.txBytes)
+	}
+	return res
+}
+
+// evaluateTunnelLocked probes the hub side and merges the node view. When
+// polled is non-nil the agent status gathered during the health pass is reused
+// instead of making another network round-trip per tunnel. It never persists
+// the result or starts/stops tunnels; the caller decides whether the new state
+// should be saved (after failure hysteresis).
+func (s *Server) evaluateTunnelLocked(ctx context.Context, t model.Tunnel, node model.Node, polled *model.AgentStatus, nodePollErr string) applyResult {
 	res := applyResult{}
 	settings := s.store.Settings()
 	s.mgr.SetSettings(settings)
@@ -1022,20 +1042,27 @@ func (s *Server) refreshTunnelLocked(ctx context.Context, t model.Tunnel, node m
 	res.Hub = &hubSt
 
 	var nodeSt *model.AgentTunnelStatus
-	if node.ID != "" && node.AgentURL != "" {
+	switch {
+	case polled != nil:
+		if ts, ok := polled.Tunnels[t.ID]; ok {
+			tsCopy := ts
+			nodeSt = &tsCopy
+			res.Node = nodeSt
+		}
+	case nodePollErr != "":
+		res.NodeError = nodePollErr
+	case node.ID != "" && node.AgentURL != "":
 		nctx, cancel := context.WithTimeout(ctx, 8*time.Second)
 		ast, _, err := s.nc.Status(nctx, node)
 		cancel()
 		if err != nil {
 			res.NodeError = err.Error()
-		} else {
-			if ts, ok := ast.Tunnels[t.ID]; ok {
-				tsCopy := ts
-				nodeSt = &tsCopy
-				res.Node = nodeSt
-			}
+		} else if ts, ok := ast.Tunnels[t.ID]; ok {
+			tsCopy := ts
+			nodeSt = &tsCopy
+			res.Node = nodeSt
 		}
-	} else {
+	default:
 		res.NodeError = "سرور خارجی برای این تونل تنظیم نشده است"
 	}
 
@@ -1085,9 +1112,12 @@ func (s *Server) refreshTunnelLocked(ctx context.Context, t model.Tunnel, node m
 	if nodeSt != nil {
 		lat = pickLatency(lat, nodeSt.LatencyMS)
 	}
-	// Store the hub-side GRE counters only so tunnel RX is the download
-	// returning from the foreign node and TX is the upload heading out.
-	s.saveTunnelStatus(t.ID, state, msg, lat, hubSt.RXBytes, hubSt.TXBytes)
+	// Hub-side GRE counters only: RX is the download returning from the
+	// foreign node and TX is the upload heading out.
+	res.state = state
+	res.latency = lat
+	res.rxBytes = hubSt.RXBytes
+	res.txBytes = hubSt.TXBytes
 	return res
 }
 

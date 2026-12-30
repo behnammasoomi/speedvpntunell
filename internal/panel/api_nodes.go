@@ -216,6 +216,7 @@ func (s *Server) handleNodeCheck(w http.ResponseWriter, r *http.Request) {
 func (s *Server) checkNode(ctx context.Context, node model.Node) bool {
 	st, latency, err := s.nc.Status(ctx, node)
 	if err != nil {
+		s.noteNodeFailure(node.ID)
 		_, _ = s.store.UpdateNode(node.ID, func(n *model.Node) {
 			n.Online = false
 			n.LastError = err.Error()
@@ -223,6 +224,7 @@ func (s *Server) checkNode(ctx context.Context, node model.Node) bool {
 		})
 		return false
 	}
+	s.clearNodeFailure(node.ID)
 	lastSeen := st.Time
 	if lastSeen.IsZero() {
 		lastSeen = time.Now().UTC()

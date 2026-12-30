@@ -11,6 +11,7 @@ import (
 	"net/url"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"speedvpntunell/internal/model"
@@ -69,24 +70,49 @@ func (a *Agent) handleStatus(w http.ResponseWriter, r *http.Request) {
 		Metrics:  a.collector.Collect(),
 		Tunnels:  map[string]model.AgentTunnelStatus{},
 	}
-	// Measure hub reachability by TCP-dialing the hub's public endpoint if set.
+	// The status endpoint is polled by the hub on every health pass. Run the
+	// reachability probes and every tunnel status check concurrently so one
+	// slow GRE/FRP control port cannot multiply latency across all tunnels and
+	// make the agent look offline.
+	var hubReachable bool
+	var hubLatencyMS float64
+	var mu sync.Mutex
+	var wg sync.WaitGroup
+
 	if host, port, ok := splitHostPortFromURL(settings.HubAgentURL); ok {
-		start := time.Now()
-		if c, err := net.DialTimeout("tcp", net.JoinHostPort(host, strconv.Itoa(port)), 900*time.Millisecond); err == nil {
-			status.HubReachable = true
-			status.HubLatencyMS = float64(time.Since(start).Microseconds()) / 1000.0
-			_ = c.Close()
-		}
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			start := time.Now()
+			if c, err := net.DialTimeout("tcp", net.JoinHostPort(host, strconv.Itoa(port)), 900*time.Millisecond); err == nil {
+				hubReachable = true
+				hubLatencyMS = float64(time.Since(start).Microseconds()) / 1000.0
+				_ = c.Close()
+			}
+		}()
 	}
 	for _, t := range a.store.AppliedTunnels() {
-		in := a.applyInput(t)
-		st := a.mgr.Status(r.Context(), in)
-		status.Tunnels[t.ID] = model.AgentTunnelStatus{
-			ID: t.ID, Engine: t.Engine, Active: st.Active, Status: st.State,
-			Message: st.Message, TargetPort: t.TargetPort, LatencyMS: st.LatencyMS,
-			RXBytes: st.RXBytes, TXBytes: st.TXBytes, UpdatedAt: st.CheckedAt,
-		}
+		t := t
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			in := a.applyInput(t)
+			cctx, cancel := context.WithTimeout(r.Context(), 3*time.Second)
+			defer cancel()
+			st := a.mgr.Status(cctx, in)
+			entry := model.AgentTunnelStatus{
+				ID: t.ID, Engine: t.Engine, Active: st.Active, Status: st.State,
+				Message: st.Message, TargetPort: t.TargetPort, LatencyMS: st.LatencyMS,
+				RXBytes: st.RXBytes, TXBytes: st.TXBytes, UpdatedAt: st.CheckedAt,
+			}
+			mu.Lock()
+			status.Tunnels[t.ID] = entry
+			mu.Unlock()
+		}()
 	}
+	wg.Wait()
+	status.HubReachable = hubReachable
+	status.HubLatencyMS = hubLatencyMS
 	writeJSON(w, http.StatusOK, status)
 }
 

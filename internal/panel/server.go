@@ -69,11 +69,13 @@ type Server struct {
 	updateMu sync.Mutex
 
 	// background health state
-	healthMu     sync.Mutex
-	lastNotify   map[string]time.Time
-	restartAfter map[string]time.Time
-	statusSeen   map[string]string
-	nodeSeen     map[string]bool
+	healthMu       sync.Mutex
+	lastNotify     map[string]time.Time
+	restartAfter   map[string]time.Time
+	statusSeen     map[string]string
+	nodeSeen       map[string]bool
+	nodeFailures   map[string]int
+	tunnelFailures map[string]int
 
 	tpl      *template.Template
 	staticFS fs.FS
@@ -105,22 +107,24 @@ func NewServer(st *store.Store, opts Options) (*Server, error) {
 		return nil, err
 	}
 	s := &Server{
-		store:        st,
-		authMgr:      auth.NewManager(settings.SessionSecret, 24*time.Hour),
-		mgr:          tunnel.NewManager(env),
-		collector:    system.NewCollector(),
-		nc:           nodeclient.New(),
-		notifier:     notify.New(),
-		opts:         opts,
-		base:         base,
-		dryRun:       dry,
-		started:      time.Now(),
-		lastNotify:   map[string]time.Time{},
-		restartAfter: map[string]time.Time{},
-		statusSeen:   map[string]string{},
-		nodeSeen:     map[string]bool{},
-		tpl:          tpl,
-		staticFS:     staticFS,
+		store:          st,
+		authMgr:        auth.NewManager(settings.SessionSecret, 24*time.Hour),
+		mgr:            tunnel.NewManager(env),
+		collector:      system.NewCollector(),
+		nc:             nodeclient.New(),
+		notifier:       notify.New(),
+		opts:           opts,
+		base:           base,
+		dryRun:         dry,
+		started:        time.Now(),
+		lastNotify:     map[string]time.Time{},
+		restartAfter:   map[string]time.Time{},
+		statusSeen:     map[string]string{},
+		nodeSeen:       map[string]bool{},
+		nodeFailures:   map[string]int{},
+		tunnelFailures: map[string]int{},
+		tpl:            tpl,
+		staticFS:       staticFS,
 	}
 	if !s.initialized() {
 		s.prepareSetupCode()

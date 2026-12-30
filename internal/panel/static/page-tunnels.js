@@ -33,9 +33,16 @@
   }
 
   function linkRow(label, link) {
-    return '<div class="tunnel-link"><span class="small nowrap">' + S.esc(label) + '</span>' +
-      '<code title="' + S.esc(link) + '">' + S.esc(link) + '</code>' +
-      '<button type="button" class="copy-btn" data-copy="' + S.esc(link) + '">کپی</button></div>';
+    var raw = String(link || '');
+    var sep = raw.indexOf('://');
+    var scheme = sep > 0 ? raw.slice(0, sep + 3) : '';
+    var hidden = scheme ? scheme + '••••••••••••••••' : '••••••••••••••••';
+    return '<div class="tunnel-link">' +
+      '<span class="tunnel-link-label">' + S.esc(label) + '</span>' +
+      '<code class="tunnel-link-mask" dir="ltr" aria-label="لینک مخفی شده">' + S.esc(hidden) + '</code>' +
+      '<span class="tunnel-link-len">' + S.num(String(raw.length)) + ' کاراکتر</span>' +
+      '<button type="button" class="copy-btn" data-copy="' + S.esc(raw) + '">کپی لینک</button>' +
+      '</div>';
   }
 
   function tunnelCard(t) {

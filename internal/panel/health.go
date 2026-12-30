@@ -11,9 +11,20 @@ import (
 	"speedvpntunell/internal/version"
 )
 
-const (
-	healthInterval  = 20 * time.Second
-	restartCooldown = 45 * time.Second
+const healthInterval = 20 * time.Second
+
+// Health-loop tuning. These are variables so tests can shorten the timeouts.
+// A node or tunnel must fail several consecutive checks before it is reported
+// degraded/offline or restarted; a single slow probe over a high-latency link
+// must never flap every tunnel or tear down working processes.
+var (
+	restartCooldown        = 2 * time.Minute
+	nodePollTimeout        = 15 * time.Second
+	tunnelRefreshTimeout   = 15 * time.Second
+	autoRestartTimeout     = 30 * time.Second
+	healthPassTimeout      = 3 * time.Minute
+	nodeOfflineThreshold   = 2
+	tunnelFailureThreshold = 2
 )
 
 // AutoStartEnabled brings up every enabled tunnel marked auto_start. It runs
@@ -28,7 +39,7 @@ func (s *Server) AutoStartEnabled(ctx context.Context) {
 			continue
 		}
 		s.opMu.Lock()
-		actx, cancel := context.WithTimeout(ctx, 25*time.Second)
+		actx, cancel := context.WithTimeout(ctx, autoRestartTimeout)
 		res := s.applyTunnelLocked(actx, t, node)
 		cancel()
 		s.opMu.Unlock()
@@ -63,15 +74,43 @@ func (s *Server) StartBackground(ctx context.Context) {
 }
 
 type polledNode struct {
-	status model.AgentStatus
-	ok     bool
+	status  model.AgentStatus
+	ok      bool
+	err     string
+	offline bool
+}
+
+func (s *Server) noteNodeFailure(id string) int {
+	s.healthMu.Lock()
+	defer s.healthMu.Unlock()
+	s.nodeFailures[id]++
+	return s.nodeFailures[id]
+}
+
+func (s *Server) clearNodeFailure(id string) {
+	s.healthMu.Lock()
+	delete(s.nodeFailures, id)
+	s.healthMu.Unlock()
+}
+
+func (s *Server) noteTunnelFailure(id string) int {
+	s.healthMu.Lock()
+	defer s.healthMu.Unlock()
+	s.tunnelFailures[id]++
+	return s.tunnelFailures[id]
+}
+
+func (s *Server) clearTunnelFailure(id string) {
+	s.healthMu.Lock()
+	delete(s.tunnelFailures, id)
+	s.healthMu.Unlock()
 }
 
 func (s *Server) healthPass(parent context.Context) {
-	ctx, cancel := context.WithTimeout(parent, 90*time.Second)
+	ctx, cancel := context.WithTimeout(parent, healthPassTimeout)
 	defer cancel()
 
-	// ---- 1) Poll all enabled nodes in parallel ----
+	// ---- 1) Poll all enabled nodes once, in parallel ----
 	nodes := s.store.Nodes()
 	var mu sync.Mutex
 	polled := map[string]polledNode{}
@@ -84,26 +123,35 @@ func (s *Server) healthPass(parent context.Context) {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			cctx, ccancel := context.WithTimeout(ctx, 7*time.Second)
+			cctx, ccancel := context.WithTimeout(ctx, nodePollTimeout)
 			defer ccancel()
 			st, latency, err := s.nc.Status(cctx, n)
-			mu.Lock()
-			defer mu.Unlock()
 			if err != nil {
-				_, _ = s.store.UpdateNode(n.ID, func(nn *model.Node) {
-					nn.Online = false
-					nn.LastError = err.Error()
-				})
-				if n.Online {
-					s.onNodeOffline(n, err)
+				failures := s.noteNodeFailure(n.ID)
+				entry := polledNode{err: err.Error()}
+				if failures >= nodeOfflineThreshold {
+					entry.offline = true
+					_, _ = s.store.UpdateNode(n.ID, func(nn *model.Node) {
+						nn.Online = false
+						nn.LastError = err.Error()
+					})
+					if n.Online {
+						s.onNodeOffline(n, err)
+					}
 				}
+				mu.Lock()
+				polled[n.ID] = entry
+				mu.Unlock()
 				return
 			}
+			s.clearNodeFailure(n.ID)
 			lastSeen := st.Time
 			if lastSeen.IsZero() {
 				lastSeen = time.Now().UTC()
 			}
+			mu.Lock()
 			polled[n.ID] = polledNode{status: st, ok: true}
+			mu.Unlock()
 			_, _ = s.store.UpdateNode(n.ID, func(nn *model.Node) {
 				nn.Online = true
 				nn.LastSeen = lastSeen
@@ -118,7 +166,7 @@ func (s *Server) healthPass(parent context.Context) {
 	}
 	wg.Wait()
 
-	// ---- 2) Refresh tunnel states and auto-restart where needed ----
+	// ---- 2) Refresh tunnel states (reusing the polled node status) ----
 	for _, t := range s.store.Tunnels() {
 		if ctx.Err() != nil {
 			return
@@ -127,23 +175,58 @@ func (s *Server) healthPass(parent context.Context) {
 			continue
 		}
 		node, ok := s.store.Node(t.NodeID)
-		if !ok {
+		if !ok || !node.Enabled {
 			continue
 		}
+		pn, seen := polled[node.ID]
+		if !seen {
+			// The node was not polled (for example its agent URL is empty).
+			pn = polledNode{err: "آدرس عامل نود تنظیم نشده است", offline: true}
+		}
+		if !pn.ok && !pn.offline {
+			// Transient poll failure: keep the previous state until the node
+			// crosses the offline threshold so a single slow call cannot flap
+			// every tunnel attached to it.
+			continue
+		}
+		if !pn.ok && pn.offline {
+			res := applyResult{
+				Error:   "سرور خارج در دسترس نیست: " + pn.err,
+				Message: "ارتباط با عامل سرور خارج برقرار نشد: " + pn.err,
+			}
+			s.clearTunnelFailure(t.ID)
+			if t.Status != model.StatusDegraded || t.StatusMessage != res.Message {
+				s.saveTunnelStatus(t.ID, model.StatusDegraded, res.Message, t.LatencyMS, t.RXBytes, t.TXBytes)
+				s.recordStatusChange(t, t.Status, res)
+			}
+			continue
+		}
+
 		s.opMu.Lock()
-		rctx, rcancel := context.WithTimeout(ctx, 14*time.Second)
-		res := s.refreshTunnelLocked(rctx, t, node)
+		rctx, rcancel := context.WithTimeout(ctx, tunnelRefreshTimeout)
+		res := s.evaluateTunnelLocked(rctx, t, node, &pn.status, "")
 		rcancel()
-		prevStatus := t.Status
 		s.opMu.Unlock()
 
-		s.recordStatusChange(t, prevStatus, res)
+		if res.OK {
+			s.clearTunnelFailure(t.ID)
+			s.saveTunnelStatus(t.ID, res.state, res.Message, res.latency, res.rxBytes, res.txBytes)
+			s.recordStatusChange(t, t.Status, res)
+			continue
+		}
 
-		if res.OK || !t.AutoRestart || !node.Enabled {
+		if s.noteTunnelFailure(t.ID) < tunnelFailureThreshold {
+			// First failed probe: keep the previous state and do not restart.
+			continue
+		}
+		s.saveTunnelStatus(t.ID, res.state, res.Message, res.latency, res.rxBytes, res.txBytes)
+		s.recordStatusChange(t, t.Status, res)
+
+		if !t.AutoRestart {
 			continue
 		}
 		freshNode, ok := s.store.Node(t.NodeID)
-		if !ok || !freshNode.Online {
+		if !ok || !freshNode.Online || !freshNode.Enabled {
 			// Nothing the hub can fix while the foreign agent is unreachable.
 			continue
 		}
@@ -156,17 +239,18 @@ func (s *Server) healthPass(parent context.Context) {
 			s.opMu.Unlock()
 			continue
 		}
-		actx, acancel := context.WithTimeout(ctx, 20*time.Second)
+		actx, acancel := context.WithTimeout(ctx, autoRestartTimeout)
 		ares := s.applyTunnelLocked(actx, fresh, freshNode)
 		acancel()
 		s.opMu.Unlock()
-		detail := "راه‌اندازی خودکار: " + ares.Message
 		if ares.OK {
-			detail = "تونل به‌صورت خودکار بازیابی شد"
-			s.audit(nil, "system", "tunnel.autorestart", fresh.ID, detail)
+			s.clearTunnelFailure(fresh.ID)
+			detail := "تونل به‌صورت خودکار بازیابی شد"
+			s.audit(nil, "system", "tunnel.autorestart", fresh.ID, fresh.Name+": "+detail)
 			s.notifyEvent(fresh.ID+":auto", fmt.Sprintf("♻️ تونل «%s» به‌صورت خودکار بازیابی شد.", fresh.Name), 2*time.Minute)
 		} else {
-			s.audit(nil, "system", "tunnel.autorestart.failed", fresh.ID, strings.TrimSpace(detail+" — "+ares.Error))
+			detail := "راه‌اندازی خودکار: " + ares.Message
+			s.audit(nil, "system", "tunnel.autorestart.failed", fresh.ID, fresh.Name+": "+strings.TrimSpace(detail+" — "+ares.Error))
 		}
 	}
 }
