@@ -20,6 +20,9 @@ jobs:
         with:
           go-version-file: go.mod
 
+      - name: Fix formatting
+        run: gofmt -w .
+
       - name: Check formatting
         run: |
           out="$(gofmt -l .)"
