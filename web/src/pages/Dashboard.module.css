@@ -1,0 +1,267 @@
+.dashboard {
+  padding: 0;
+}
+
+.header {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  margin-bottom: 24px;
+  padding-bottom: 16px;
+  border-bottom: 1px solid #f0f0f0;
+}
+
+.headerLeft {
+  flex: 1;
+}
+
+.title {
+  margin: 0 0 4px;
+  font-size: 24px;
+  font-weight: 700;
+  color: #1a1a1a;
+}
+
+.subtitle {
+  margin: 0;
+  color: #8c8c8c;
+  font-size: 14px;
+}
+
+.headerRight {
+  display: flex;
+  gap: 12px;
+}
+
+.statsRow {
+  margin-bottom: 8px;
+}
+
+.statCard {
+  border-radius: 12px;
+  border: 1px solid #f0f0f0;
+  transition: all 0.3s ease;
+}
+
+.statCard:hover {
+  transform: translateY(-2px);
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.08);
+}
+
+.statHeader {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  margin-bottom: 12px;
+}
+
+.statLabel {
+  font-size: 13px;
+  color: #8c8c8c;
+  font-weight: 500;
+}
+
+.statIcon {
+  color: #1677ff;
+  margin-right: 8px;
+}
+
+.statIconSuccess {
+  color: #52c41a;
+  margin-right: 8px;
+}
+
+.healthRow {
+  margin-bottom: 8px;
+}
+
+.healthCard {
+  border-radius: 12px;
+  border: 1px solid #f0f0f0;
+}
+
+.tunnelsRow {
+  margin-bottom: 8px;
+}
+
+.tunnelsRow .ant-card {
+  border-radius: 12px;
+}
+
+.emptyState {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  padding: 60px 24px;
+  text-align: center;
+  background: #fafafa;
+  border-radius: 12px;
+  border: 1px dashed #d9d9d9;
+}
+
+.emptyText {
+  margin: 16px 0 24px;
+  color: #8c8c8c;
+  font-size: 15px;
+}
+
+.tunnelGrid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(340px, 1fr));
+  gap: 16px;
+}
+
+.tunnelCard {
+  border-radius: 12px;
+  border: 1px solid #f0f0f0;
+  transition: all 0.3s ease;
+}
+
+.tunnelCard:hover {
+  transform: translateY(-2px);
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.08);
+}
+
+.tunnelCardHeader {
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-start;
+  margin-bottom: 12px;
+  padding-bottom: 12px;
+  border-bottom: 1px solid #f0f0f0;
+}
+
+.tunnelName {
+  margin: 0;
+  font-size: 15px;
+  font-weight: 600;
+  color: #1a1a1a;
+  word-break: break-word;
+}
+
+.tunnelMeta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 16px;
+  margin-bottom: 16px;
+}
+
+.metaItem {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 120px;
+}
+
+.metaLabel {
+  font-size: 11px;
+  color: #8c8c8c;
+  text-transform: uppercase;
+  letter-spacing: 0.5px;
+}
+
+.metaValue {
+  font-size: 13px;
+  color: #262626;
+  font-weight: 500;
+}
+
+.engineBadge {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 8px;
+  border-radius: 4px;
+  font-size: 11px;
+  font-weight: 600;
+  text-transform: uppercase;
+}
+
+.engine-gre-frp { background: #e6f4ff; color: #1677ff; }
+.engine-gre-link { background: #f6ffed; color: #52c41a; }
+.engine-backhaul { background: #fffbe6; color: #faad14; }
+.engine-xray { background: #f9f0ff; color: #722ed1; }
+.engine-baqer { background: #fff1f0; color: #ff4d4f; }
+.engine-spoof { background: #f6f6f6; color: #595959; }
+.engine-raket { background: #fcffe6; color: #a0d911; }
+.engine-sarab { background: #e6f7ff; color: #13c2c2; }
+
+.tunnelActions {
+  display: flex;
+  gap: 8px;
+  padding-top: 12px;
+  border-top: 1px solid #f0f0f0;
+}
+
+.nodesRow {
+  margin-top: 8px;
+}
+
+.nodeGrid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(300px, 1fr));
+  gap: 16px;
+}
+
+.nodeCard {
+  border-radius: 12px;
+  border: 1px solid #f0f0f0;
+  transition: all 0.3s ease;
+}
+
+.nodeCard:hover {
+  transform: translateY(-2px);
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.08);
+}
+
+.nodeCardHeader {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  margin-bottom: 12px;
+  padding-bottom: 12px;
+  border-bottom: 1px solid #f0f0f0;
+}
+
+.nodeName {
+  margin: 0;
+  font-size: 15px;
+  font-weight: 600;
+  color: #1a1a1a;
+}
+
+.nodeMeta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 16px;
+}
+
+@media (max-width: 768px) {
+  .header {
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 16px;
+  }
+  
+  .headerRight {
+    width: 100%;
+    justify-content: flex-end;
+  }
+  
+  .tunnelGrid {
+    grid-template-columns: 1fr;
+  }
+  
+  .nodeGrid {
+    grid-template-columns: 1fr;
+  }
+  
+  .tunnelMeta {
+    flex-direction: column;
+    gap: 8px;
+  }
+  
+  .metaItem {
+    min-width: 100%;
+  }
+}

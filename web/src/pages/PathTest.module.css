@@ -1,0 +1,158 @@
+.pathTestPage {
+  padding: 0;
+}
+
+.pageHeader {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  margin-bottom: 24px;
+  padding-bottom: 16px;
+  border-bottom: 1px solid #f0f0f0;
+}
+
+.pageHeader h1 {
+  margin: 0;
+  font-size: 24px;
+  font-weight: 700;
+  color: #1a1a1a;
+}
+
+.configPanel {
+  position: sticky;
+  top: 24px;
+}
+
+.configCard {
+  border-radius: 12px;
+  border: 1px solid #f0f0f0;
+}
+
+.configCard :global(.ant-form-item) {
+  margin-bottom: 16px;
+}
+
+.configCard :global(.ant-form-item-label > label) {
+  font-weight: 500;
+  color: #262626;
+}
+
+.resultsPanel {
+  min-height: 600px;
+}
+
+.resultCard {
+  border-radius: 12px;
+  border: 1px solid #f0f0f0;
+}
+
+.resultHeader {
+  margin-bottom: 16px;
+}
+
+.summaryCard {
+  border-radius: 12px;
+  border: 1px solid #f0f0f0;
+}
+
+.summaryCard :global(.ant-statistic-title) {
+  font-size: 13px;
+  color: #8c8c8c;
+}
+
+.summaryCard :global(.ant-statistic-content) {
+  font-size: 24px;
+  font-weight: 600;
+}
+
+.detailCard {
+  border-radius: 12px;
+  border: 1px solid #f0f0f0;
+}
+
+.configPanel {
+  position: sticky;
+  top: 24px;
+}
+
+.configCard {
+  border-radius: 12px;
+  border: 1px solid #f0f0f0;
+}
+
+.configCard :global(.ant-form-item) {
+  margin-bottom: 16px;
+}
+
+.configCard :global(.ant-form-item-label > label) {
+  font-weight: 500;
+  color: #262626;
+}
+
+@media (max-width: 991px) {
+  .configPanel {
+    position: static;
+    margin-bottom: 24px;
+  }
+}
+
+.configCard :global(.ant-form-item) {
+  margin-bottom: 16px;
+}
+
+.configCard :global(.ant-form-item-label > label) {
+  font-weight: 500;
+  color: #262626;
+}
+
+.resultCard {
+  border-radius: 12px;
+  border: 1px solid #f0f0f0;
+}
+
+.resultHeader {
+  margin-bottom: 16px;
+}
+
+.summaryCard {
+  border-radius: 12px;
+  border: 1px solid #f0f0f0;
+}
+
+.summaryCard :global(.ant-statistic-title) {
+  font-size: 13px;
+  color: #8c8c8c;
+}
+
+.summaryCard :global(.ant-statistic-content) {
+  font-size: 24px;
+  font-weight: 600;
+}
+
+.detailCard {
+  border-radius: 12px;
+  border: 1px solid #f0f0f0;
+}
+
+.emptyState {
+  text-align: center;
+  padding: 60px 24px;
+}
+
+.emptyState h3 {
+  margin: 16px 0 8px;
+  font-size: 18px;
+  color: #262626;
+}
+
+.emptyState p {
+  margin: 0 0 24px;
+  color: #8c8c8c;
+}
+
+@media (max-width: 991px) {
+  .configPanel {
+    position: static;
+    margin-bottom: 24px;
+  }
+}

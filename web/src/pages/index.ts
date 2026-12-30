@@ -1,0 +1,11 @@
+export { default as Dashboard } from './Dashboard';
+export { default as Nodes } from './Nodes';
+export { default as Tunnels } from './Tunnels';
+export { default as Clusters } from './Clusters';
+export { default as PathTest } from './PathTest';
+export { default as XUI } from './XUI';
+export { default as Settings } from './Settings';
+export { default as Customers } from './Customers';
+export { default as Profile } from './Profile';
+export { default as Login } from './Login';
+export { default as NotFound } from './NotFound';

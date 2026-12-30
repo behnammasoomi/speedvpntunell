@@ -1,0 +1,98 @@
+.clustersPage {
+  padding: 0;
+}
+
+.pageHeader {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  margin-bottom: 24px;
+  padding-bottom: 16px;
+  border-bottom: 1px solid #f0f0f0;
+}
+
+.pageHeader h1 {
+  margin: 0;
+  font-size: 24px;
+  font-weight: 700;
+  color: #1a1a1a;
+}
+
+.wizardSteps :global(.ant-steps-vertical) {
+  max-width: 180px;
+}
+
+.wizardSteps :global(.ant-steps-item-title) {
+  font-size: 14px;
+  font-weight: 500;
+}
+
+.wizardSteps :global(.ant-steps-item-description) {
+  font-size: 12px;
+  color: #8c8c8c;
+}
+
+.engineGrid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(300px, 1fr));
+  gap: 16px;
+}
+
+.engineCard {
+  border-radius: 12px;
+  border: 1px solid #f0f0f0;
+  transition: all 0.3s ease;
+}
+
+.engineCard:hover {
+  transform: translateY(-2px);
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.08);
+}
+
+.engineHeader {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  margin-bottom: 8px;
+  padding-bottom: 8px;
+  border-bottom: 1px solid #f0f0f0;
+}
+
+.engineHeader h4 {
+  margin: 0;
+  font-size: 16px;
+  font-weight: 600;
+  color: #1a1a1a;
+}
+
+.engineDesc {
+  margin: 0 0 12px;
+  color: #595959;
+  font-size: 13px;
+  line-height: 1.5;
+}
+
+.engineMeta {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-size: 12px;
+  color: #8c8c8c;
+}
+
+.engineMeta .metaItem {
+  display: flex;
+  gap: 8px;
+}
+
+.engineMeta strong {
+  color: #595959;
+}
+
+@media (max-width: 768px) {
+  .header {
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 16px;
+  }
+}

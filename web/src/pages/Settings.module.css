@@ -1,0 +1,38 @@
+.settingsPage {
+  padding: 0;
+}
+
+.pageHeader {
+  margin-bottom: 24px;
+}
+
+.pageHeader h1 {
+  margin: 0 0 4px;
+  font-size: 24px;
+  font-weight: 700;
+  color: #1a1a1a;
+}
+
+.pageHeader p {
+  margin: 0;
+  color: #8c8c8c;
+}
+
+.settingsCard {
+  border-radius: 12px;
+  border: 1px solid #f0f0f0;
+}
+
+.settingsCard :global(.ant-tabs-nav) {
+  margin-bottom: 0;
+}
+
+.settingsCard :global(.ant-tabs-content-holder) {
+  padding: 24px;
+}
+
+@media (max-width: 768px) {
+  .settingsCard :global(.ant-tabs-content-holder) {
+    padding: 16px;
+  }
+}

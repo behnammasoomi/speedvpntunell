@@ -1,0 +1,23 @@
+.notFoundContainer {
+  min-height: 100vh;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: #f0f2f5;
+  padding: 24px;
+}
+
+.extraInfo {
+  margin-top: 32px;
+  padding-top: 24px;
+  border-top: 1px solid #f0f0f0;
+}
+
+.extraInfo p {
+  margin: 0;
+}
+
+.extraInfo code {
+  font-family: 'Monospace', monospace;
+  font-size: 13px;
+}

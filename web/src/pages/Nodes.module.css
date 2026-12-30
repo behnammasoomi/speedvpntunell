@@ -1,0 +1,55 @@
+.nodesPage {
+  padding: 0;
+}
+
+.pageHeader {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  margin-bottom: 24px;
+  padding-bottom: 16px;
+  border-bottom: 1px solid #f0f0f0;
+}
+
+.pageHeader h1 {
+  margin: 0;
+  font-size: 24px;
+  font-weight: 700;
+  color: #1a1a1a;
+}
+
+.searchBar {
+  margin-bottom: 16px;
+}
+
+.searchBar :global(.ant-input-search) {
+  width: 300px;
+}
+
+.node-offline-row {
+  background: #fff7f0 !important;
+}
+
+.node-offline-row:hover {
+  background: #ffe7d9 !important;
+}
+
+:global(.ant-table-tbody > tr.node-offline-row > td) {
+  background: #fff7f0;
+}
+
+:global(.ant-table-tbody > tr.node-offline-row:hover > td) {
+  background: #ffe7d9;
+}
+
+@media (max-width: 768px) {
+  .pageHeader {
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 16px;
+  }
+  
+  :global(.ant-table) {
+    font-size: 12px;
+  }
+}

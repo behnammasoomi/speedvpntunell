@@ -1,0 +1,415 @@
+@import 'antd/dist/reset.css';
+
+:root {
+  --header-height: 64px;
+  --sider-width: 256px;
+  --sider-collapsed-width: 80px;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+html, body, #root {
+  height: 100%;
+  margin: 0;
+  padding: 0;
+}
+
+body {
+  font-family: 'Vazirmatn', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+  background-color: #f0f2f5;
+  direction: rtl;
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+}
+
+/* Scrollbar styling */
+::-webkit-scrollbar {
+  width: 8px;
+  height: 8px;
+}
+
+::-webkit-scrollbar-track {
+  background: #f1f1f1;
+  border-radius: 4px;
+}
+
+::-webkit-scrollbar-thumb {
+  background: #d9d9d9;
+  border-radius: 4px;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: #bfbfbf;
+}
+
+/* Layout */
+.ant-layout {
+  min-height: 100vh;
+}
+
+.ant-layout-header {
+  padding: 0 24px;
+  background: #fff;
+  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.08);
+  z-index: 10;
+}
+
+.ant-layout-sider {
+  background: #001529;
+  transition: all 0.2s;
+}
+
+.ant-layout-sider-collapsed {
+  width: var(--sider-collapsed-width) !important;
+  flex: 0 0 var(--sider-collapsed-width) !important;
+  max-width: var(--sider-collapsed-width) !important;
+  min-width: var(--sider-collapsed-width) !important;
+}
+
+.ant-layout-content {
+  margin: 24px;
+  padding: 24px;
+  background: #f0f2f5;
+  min-height: calc(100vh - var(--header-height) - 48px);
+  border-radius: 8px;
+}
+
+/* Cards */
+.ant-card {
+  border-radius: 12px;
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.03), 0 1px 6px -1px rgba(0, 0, 0, 0.02), 0 2px 4px rgba(0, 0, 0, 0.02);
+  border: 1px solid #f0f0f0;
+}
+
+.ant-card-head {
+  border-bottom: 1px solid #f0f0f0;
+  background: #fafafa;
+  border-radius: 12px 12px 0 0 !important;
+}
+
+.ant-card-head-title {
+  font-weight: 600;
+  font-size: 16px;
+}
+
+/* Buttons */
+.ant-btn {
+  border-radius: 8px;
+  font-weight: 500;
+  height: 40px;
+  padding: 0 20px;
+}
+
+.ant-btn-primary {
+  background: linear-gradient(135deg, #1677ff 0%, #0958d9 100%);
+  border: none;
+  box-shadow: 0 2px 8px rgba(22, 119, 255, 0.3);
+}
+
+.ant-btn-primary:hover,
+.ant-btn-primary:focus {
+  background: linear-gradient(135deg, #4096ff 0%, #1677ff 100%) !important;
+  box-shadow: 0 4px 12px rgba(22, 119, 255, 0.4) !important;
+}
+
+.ant-btn-default:hover,
+.ant-btn-default:focus {
+  background-color: #f5f5f5 !important;
+  border-color: #d9d9d9 !important;
+}
+
+/* Tables */
+.ant-table {
+  font-size: 13px;
+}
+
+.ant-table-thead > tr > th {
+  background: #fafafa;
+  font-weight: 600;
+  color: #595959;
+  padding: 12px 16px;
+  border-bottom: 1px solid #f0f0f0;
+}
+
+.ant-table-tbody > tr > td {
+  padding: 12px 16px;
+  border-bottom: 1px solid #f0f0f0;
+  transition: background 0.2s;
+}
+
+.ant-table-tbody > tr:hover > td {
+  background: #fafafa;
+}
+
+.ant-table-row-expand-icon-cell {
+  padding: 0;
+}
+
+/* Tabs */
+.ant-tabs-nav {
+  margin-bottom: 0;
+}
+
+.ant-tabs-tab {
+  padding: 12px 20px;
+  font-weight: 500;
+  font-size: 14px;
+}
+
+.ant-tabs-tab-active {
+  color: #1677ff;
+}
+
+.ant-tabs-ink-bar {
+  height: 3px;
+  border-radius: 3px 3px 0 0;
+}
+
+/* Form */
+.ant-form-item-label > label {
+  font-weight: 500;
+  color: #262626;
+}
+
+.ant-form-item-explain-error {
+  color: #ff4d4f;
+  font-size: 12px;
+  margin-top: 4px;
+}
+
+/* Select */
+.ant-select-selector {
+  border-radius: 8px !important;
+  border-color: #d9d9d9 !important;
+  height: 40px !important;
+}
+
+.ant-select-focused .ant-select-selector {
+  border-color: #1677ff !important;
+  box-shadow: 0 0 0 2px rgba(22, 119, 255, 0.2) !important;
+}
+
+/* Input */
+.ant-input {
+  border-radius: 8px !important;
+  height: 40px !important;
+}
+
+.ant-input-focused,
+.ant-input:hover {
+  border-color: #1677ff !important;
+  box-shadow: 0 0 0 2px rgba(22, 119, 255, 0.2) !important;
+}
+
+/* Modal */
+.ant-modal-content {
+  border-radius: 16px !important;
+  box-shadow: 0 6px 16px rgba(0, 0, 0, 0.1), 0 3px 6px rgba(0, 0, 0, 0.08) !important;
+}
+
+.ant-modal-header {
+  border-bottom: 1px solid #f0f0f0;
+  border-radius: 16px 16px 0 0 !important;
+  background: #fafafa;
+}
+
+.ant-modal-title {
+  font-weight: 600;
+  font-size: 16px;
+}
+
+/* Drawer */
+.ant-drawer-content-wrapper {
+  box-shadow: -4px 0 16px rgba(0, 0, 0, 0.1) !important;
+}
+
+.ant-drawer-header {
+  border-bottom: 1px solid #f0f0f0;
+  background: #fafafa;
+}
+
+/* Spin */
+.ant-spin-dot-item {
+  background-color: #1677ff !important;
+}
+
+/* Badge */
+.ant-badge-status-dot {
+  width: 10px !important;
+  height: 10px !important;
+}
+
+/* Progress */
+.ant-progress-inner {
+  border-radius: 4px !important;
+}
+
+/* Tooltip */
+.ant-tooltip-inner {
+  border-radius: 8px !important;
+  padding: 8px 12px !important;
+  font-size: 13px !important;
+  box-shadow: 0 4px 12px rgba(0, 0, 0, 0.15) !important;
+}
+
+/* Avatar */
+.ant-avatar {
+  border-radius: 50% !important;
+}
+
+/* Dropdown */
+.ant-dropdown-menu {
+  border-radius: 12px !important;
+  box-shadow: 0 4px 16px rgba(0, 0, 0, 0.1) !important;
+  border: 1px solid #f0f0f0 !important;
+}
+
+.ant-dropdown-menu-item {
+  padding: 10px 16px !important;
+  font-size: 13px !important;
+}
+
+.ant-dropdown-menu-item:hover {
+  background-color: #f5f5f5 !important;
+}
+
+.ant-dropdown-menu-item-selected {
+  background-color: #e6f4ff !important;
+  color: #1677ff !important;
+}
+
+/* Page transitions */
+.page-enter {
+  opacity: 0;
+  transform: translateX(20px);
+}
+
+.page-enter-active {
+  opacity: 1;
+  transform: translateX(0);
+  transition: opacity 300ms, transform 300ms;
+}
+
+.page-exit {
+  opacity: 1;
+  transform: translateX(0);
+}
+
+.page-exit-active {
+  opacity: 0;
+  transform: translateX(-20px);
+  transition: opacity 300ms, transform 300ms;
+}
+
+/* Dashboard stats cards */
+.stat-card {
+  transition: all 0.3s ease;
+}
+
+.stat-card:hover {
+  transform: translateY(-4px);
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.1) !important;
+}
+
+.stat-card .ant-card-body {
+  padding: 20px !important;
+}
+
+.stat-value {
+  font-size: 28px;
+  font-weight: 700;
+  line-height: 1.2;
+}
+
+.stat-label {
+  font-size: 13px;
+  color: #8c8c8c;
+  margin-top: 4px;
+}
+
+.stat-trend {
+  font-size: 12px;
+  margin-top: 8px;
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+
+/* Tunnel status badges */
+.status-running { color: #52c41a !important; }
+.status-stopped { color: #8c8c8c !important; }
+.status-degraded { color: #faad14 !important; }
+.status-error { color: #ff4d4f !important; }
+
+/* Engine badges */
+.engine-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 8px;
+  border-radius: 4px;
+  font-size: 11px;
+  font-weight: 600;
+  text-transform: uppercase;
+}
+
+.engine-gre-frp { background: #e6f4ff; color: #1677ff; }
+.engine-gre-link { background: #f6ffed; color: #52c41a; }
+.engine-backhaul { background: #fffbe6; color: #faad14; }
+.engine-xray { background: #f9f0ff; color: #722ed1; }
+.engine-baqer { background: #fff1f0; color: #ff4d4f; }
+.engine-spoof { background: #f6f6f6; color: #595959; }
+.engine-raket { background: #fcffe6; color: #a0d911; }
+.engine-sarab { background: #e6f7ff; color: #13c2c2; }
+
+/* Node status indicators */
+.node-online { background: #52c41a; }
+.node-offline { background: #ff4d4f; }
+.node-warning { background: #faad14; }
+
+/* Cluster strategy badges */
+.cluster-failover { background: #e6f4ff; color: #1677ff; }
+.cluster-balance { background: #f6ffed; color: #52c41a; }
+.cluster-sticky { background: #fffbe6; color: #faad14; }
+.cluster-least_latency { background: #f9f0ff; color: #722ed1; }
+.cluster-least_conns { background: #ffe7f3; color: #eb2f96; }
+
+/* Responsive */
+@media (max-width: 1200px) {
+  .ant-layout-content {
+    margin: 16px;
+    padding: 16px;
+  }
+}
+
+@media (max-width: 768px) {
+  .ant-layout-header {
+    padding: 0 16px;
+  }
+  
+  .ant-layout-content {
+    margin: 12px;
+    padding: 12px;
+  }
+  
+  .ant-card-body {
+    padding: 16px !important;
+  }
+}
+
+/* Print styles */
+@media print {
+  .ant-layout-header,
+  .ant-layout-sider,
+  .ant-btn,
+  .ant-pagination {
+    display: none !important;
+  }
+  
+  .ant-layout-content {
+    margin: 0;
+    padding: 0;
+    background: white;
+  }
+}

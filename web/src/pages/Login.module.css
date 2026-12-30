@@ -1,0 +1,96 @@
+.loginContainer {
+  min-height: 100vh;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: linear-gradient(135deg, #f0f2f5 0%, #e6f0fa 100%);
+  padding: 24px;
+}
+
+.loginCard {
+  width: 100%;
+  max-width: 420px;
+  box-shadow: 0 8px 32px rgba(0, 0, 0, 0.1);
+  border-radius: 16px;
+  overflow: hidden;
+}
+
+.logo {
+  text-align: center;
+  padding: 32px 24px 16px;
+}
+
+.logo h1 {
+  margin: 0 0 8px;
+  font-size: 28px;
+  font-weight: 700;
+  background: linear-gradient(135deg, #1677ff 0%, #0958d9 100%);
+  -webkit-background-clip: text;
+  -webkit-text-fill-color: transparent;
+  background-clip: text;
+}
+
+.logo p {
+  margin: 0;
+  color: #8c8c8c;
+  font-size: 14px;
+}
+
+.formCard {
+  border: none;
+  border-radius: 0 0 16px 16px;
+  box-shadow: none;
+}
+
+.formCard :global(.ant-card-body) {
+  padding: 32px;
+}
+
+.inputIcon {
+  color: #8c8c8c;
+  font-size: 16px;
+}
+
+.passwordToggle {
+  cursor: pointer;
+  color: #8c8c8c;
+  padding: 0 8px;
+  transition: color 0.2s;
+}
+
+.passwordToggle:hover {
+  color: #1677ff;
+}
+
+.submitBtn {
+  height: 48px;
+  font-size: 16px;
+  font-weight: 600;
+  border-radius: 8px;
+  margin-top: 8px;
+}
+
+.footer {
+  text-align: center;
+  margin-top: 24px;
+  padding-top: 24px;
+  border-top: 1px solid #f0f0f0;
+}
+
+.footer p {
+  margin: 0;
+  color: #bfbfbf;
+  font-size: 12px;
+}
+
+@media (max-width: 480px) {
+  .loginCard {
+    border-radius: 0;
+    min-height: 100vh;
+    max-width: 100%;
+  }
+  
+  .formCard :global(.ant-card-body) {
+    padding: 24px 16px;
+  }
+}
