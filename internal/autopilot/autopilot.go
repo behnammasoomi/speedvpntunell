@@ -2,6 +2,7 @@ package autopilot
 
 import (
 	"context"
+	"strings"
 	"sync"
 	"time"
 
@@ -389,6 +390,3 @@ func (a *Autopilot) GetStats() map[string]interface{} {
 		"last_check":         time.Now().UTC(),
 	}
 }
-
-// strings helper
-import "strings"
