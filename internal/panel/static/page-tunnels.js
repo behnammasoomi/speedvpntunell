@@ -158,16 +158,16 @@
     }).join('');
   }
 
-  function tunnelFormHtml(t, nodes) {
+  function tunnelFormHtml(t, nodes, presetEngine) {
     var isEdit = !!(t && t.id);
     t = t || {};
-    var engine = t.engine || (S.state.engines[0] ? S.state.engines[0].name : 'gre-frp');
+    var engine = t.engine || presetEngine || (S.state.engines[0] ? S.state.engines[0].name : 'gre-frp');
     var ec = t.engine_config || {};
     var enabled = isEdit ? !!t.enabled : true;
     var autoStart = isEdit ? !!t.auto_start : true;
     var autoRestart = isEdit ? !!t.auto_restart : true;
     var engineChoices = (S.state.engines.length ? S.state.engines : [{ name: 'gre-frp', label: 'GRE + FRP' }]).map(function (e) {
-      return [e.name, e.label || e.name];
+      return [e.name, (e.label || e.name) + (e.name === 'xray' ? ' — دارای دانلود مستقیم' : '')];
     });
     var nodeChoices = nodes.map(function (n) {
       return [n.id, n.name + ' — ' + n.public_ip + (n.online ? '' : ' (آفلاین)')];
@@ -193,8 +193,9 @@
       '<label class="field" id="tf-row-sni"><span>دامنه SNI (برای Reality)</span><input type="text" name="server_name" class="ltr" value="' + S.esc(ec.server_name || 'www.cloudflare.com') + '" placeholder="www.cloudflare.com"><small class="hint">دامنه‌ای که Reality خود را شبیه آن نشان می‌دهد؛ باید TLS 1.3 و HTTP/2 داشته باشد.</small></label>' +
       '<label class="field" id="tf-row-flow"><span>Flow (برای Reality)</span><select name="flow">' + selectOptions(flows, (ec.flow === '' ? 'none' : (ec.flow || 'xtls-rprx-vision'))) + '</select></label>' +
       '<div class="field full" id="tf-row-direct"><span>دانلود مستقیم (Direct Download)</span>' +
-      '<label class="check"><input type="checkbox" name="direct_download"' + (isDirect(t) ? ' checked' : '') + '> فعال‌سازی دانلود مستقیم با XHTTP + REALITY</label>' +
-      '<small class="hint">آپلود از ایران می‌رود و دانلود مستقیم از IP عمومی سرور خارج روی پورت Xray می‌آید. پورت Xray روی سرور خارج باید در فایروال باز باشد؛ کاربر آدرس سرور خارج را می‌بیند و یک لینک یدک از ایران هم ساخته می‌شود.</small></div>' +
+      '<label class="check"><input type="checkbox" name="direct_download"' + (isDirect(t) ? ' checked' : '') + '><span id="tf-direct-label">فعال‌سازی دانلود مستقیم با XHTTP + REALITY</span></label>' +
+      '<small class="hint" id="tf-hint-direct">آپلود از ایران می‌رود و دانلود مستقیم از IP عمومی سرور خارج روی پورت Xray می‌آید. پورت Xray روی سرور خارج باید در فایروال باز باشد؛ کاربر آدرس سرور خارج را می‌بیند و یک لینک یدک از ایران هم ساخته می‌شود.</small>' +
+      '<button type="button" class="btn btn-ghost btn-sm mt-8" id="tf-direct-new" style="display:none"></button></div>' +
       '</div>' +
       '<details class="acc mt-12" id="tf-advanced"' + (isEdit ? '' : '') + '><summary>تنظیمات پیشرفته GRE و کلید تونل</summary><div class="acc-body">' +
       '<div class="form-grid">' +
@@ -217,7 +218,7 @@
     return body;
   }
 
-  function openTunnelForm(existing, nodes, onDone) {
+  function openTunnelForm(existing, nodes, onDone, presetEngine) {
     if (!nodes.length) {
       S.toast('ابتدا یک سرور خارجی اضافه کنید.', 'warn');
       S.navigate('nodes');
@@ -227,7 +228,7 @@
     S.modal({
       title: isEdit ? 'ویرایش تونل — ' + existing.name : 'ساخت تونل جدید',
       wide: true,
-      body: tunnelFormHtml(existing, nodes),
+      body: tunnelFormHtml(existing, nodes, presetEngine),
       onMount: function (body) {
         var form = body.querySelector('#tunnel-form');
         var errBox = body.querySelector('#tf-error');
@@ -262,11 +263,33 @@
 
         function syncDirect() {
           var engine = engineSel.value;
-          var direct = !!(directChk && directChk.checked);
+          var xrayEngine = engine === 'xray';
+          var direct = !!(xrayEngine && directChk && directChk.checked);
           var flowRow = form.querySelector('#tf-row-flow');
-          if (flowRow) flowRow.style.display = (engine === 'xray' && !direct) ? '' : 'none';
-          if (flowSel) flowSel.disabled = (engine === 'xray' && direct);
-          if (engine !== 'xray') return;
+          if (flowRow) flowRow.style.display = (xrayEngine && !direct) ? '' : 'none';
+          if (flowSel) flowSel.disabled = (xrayEngine && direct);
+          if (directChk) {
+            directChk.disabled = !xrayEngine;
+            if (!xrayEngine) directChk.checked = false;
+          }
+          var directLabel = form.querySelector('#tf-direct-label');
+          var directHint = form.querySelector('#tf-hint-direct');
+          var directNew = form.querySelector('#tf-direct-new');
+          if (directLabel) directLabel.textContent = xrayEngine ? 'فعال‌سازی دانلود مستقیم با XHTTP + REALITY' : 'فقط برای تونل Xray (VLESS + REALITY) قابل فعال‌سازی است';
+          if (directHint) directHint.textContent = xrayEngine
+            ? 'آپلود از ایران می‌رود و دانلود مستقیم از IP عمومی سرور خارج روی پورت Xray می‌آید. پورت Xray روی سرور خارج باید در فایروال باز باشد؛ کاربر آدرس سرور خارج را می‌بیند و یک لینک یدک از ایران هم ساخته می‌شود.'
+            : (isEdit
+              ? 'این تونل با موتور ' + S.engineLabel(engine) + ' ساخته شده و همهٔ ترافیک آن از ایران عبور می‌کند؛ دانلود مستقیم فقط در تونل Xray با XHTTP + REALITY پشتیبانی می‌شود. موتور پس از ساخت قابل تغییر نیست، بنابراین برای دانلود مستقیم یک تونل جدید با موتور Xray بسازید.'
+              : 'این موتور همهٔ ترافیک را از ایران عبور می‌دهد و دانلود مستقیم ندارد. برای فعال‌کردن دانلود مستقیم، موتور تونل را Xray (VLESS + REALITY) انتخاب کنید.');
+          if (directNew) {
+            if (xrayEngine) {
+              directNew.style.display = 'none';
+            } else {
+              directNew.style.display = '';
+              directNew.innerHTML = S.icon('plus') + (isEdit ? ' ساخت تونل جدید Xray برای دانلود مستقیم' : ' انتخاب موتور Xray برای دانلود مستقیم');
+            }
+          }
+          if (!xrayEngine) return;
           var lbl = form.querySelector('#tf-lbl-targetport');
           var hintPort = form.querySelector('#tf-hint-targetport');
           if (direct) {
@@ -291,7 +314,6 @@
           show('tf-row-transport', engine === 'backhaul');
           show('tf-row-sni', engine === 'xray');
           show('tf-row-flow', engine === 'xray');
-          show('tf-row-direct', engine === 'xray');
           show('tf-row-control', engine === 'gre-frp' || engine === 'backhaul');
           show('tf-row-targethost', engine !== 'xray');
           form.querySelector('#tf-engine-hint').textContent = engineHint(engine);
@@ -348,6 +370,19 @@
           if (transportSel.value === 'udp' && protoSel.value !== 'udp') protoSel.value = 'udp';
         });
         if (directChk) directChk.addEventListener('change', syncDirect);
+        var directNewBtn = form.querySelector('#tf-direct-new');
+        if (directNewBtn) directNewBtn.addEventListener('click', function () {
+          if (isEdit) {
+            S.closeModal();
+            openTunnelForm(null, nodes, onDone, 'xray');
+            return;
+          }
+          engineSel.value = 'xray';
+          syncEngine(true);
+          if (directChk) {
+            try { directChk.focus(); } catch (e) { /* ignore */ }
+          }
+        });
 
         form.addEventListener('submit', function (ev) {
           ev.preventDefault();
