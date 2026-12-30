@@ -5,10 +5,10 @@
   var P = S.pages;
   var timer = null;
 
-  function statCard(label, value, foot, iconName, iconCls) {
+  function statCard(label, value, foot, iconName, iconCls, valueClass) {
     return '<div class="card stat-card">' +
       '<div class="stat-top"><span>' + S.esc(label) + '</span><span class="stat-icon ' + (iconCls || '') + '">' + S.icon(iconName) + '</span></div>' +
-      '<div class="stat-value">' + value + '</div>' +
+      '<div class="stat-value' + (valueClass ? ' ' + valueClass : '') + '">' + value + '</div>' +
       '<div class="stat-foot">' + (foot || '') + '</div></div>';
   }
 
@@ -30,9 +30,9 @@
     if (!tunnel) {
       return '<div class="flow">' +
         flowNode('کاربران', 'ورودی از ایران', hubIp, true) +
-        '<div class="flow-arrow">←</div>' +
+        '<div class="flow-arrow">⇄</div>' +
         flowNode('سرور ایران', 'پنل فعال است', 'آی‌پی عمومی: ' + hubIp) +
-        '<div class="flow-arrow">←</div>' +
+        '<div class="flow-arrow">⇄</div>' +
         flowNode('تونل', 'هنوز تونلی ساخته نشده', 'ابتدا یک سرور خارجی اضافه و سپس تونل بسازید') +
         '</div>' +
         '<div class="form-note mt-12">برای شروع: از بخش «سرورهای خارجی» یک سرور اضافه کنید، دستور نصب عامل را روی آن اجرا کنید و سپس در بخش «تونل‌ها» اولین تونل GRE + FRP را بسازید.</div>';
@@ -48,14 +48,14 @@
     }
     var gre = (tunnel.gre_local_ip && tunnel.gre_remote_ip) ? tunnel.gre_local_ip + ' ⇄ ' + tunnel.gre_remote_ip : 'GRE خودکار';
     return '<div class="flow">' +
-      flowNode('کاربران', 'اتصال به سرور ایران', 'آپلود از مسیر ایران', true) +
-      '<div class="flow-arrow">←</div>' +
+      flowNode('کاربران', 'اتصال به سرور ایران', 'ورود آپلود • خروج دانلود', true) +
+      '<div class="flow-arrow">⇄</div>' +
       flowNode('سرور ایران (ورودی)', hubIp + ':' + tunnel.public_port, 'پورت عمومی ' + tunnel.engine.toUpperCase()) +
-      '<div class="flow-arrow">←</div>' +
+      '<div class="flow-arrow">⇄</div>' +
       flowNode('تونل', S.engineLabel(tunnel.engine), gre) +
-      '<div class="flow-arrow">←</div>' +
-      flowNode('سرور خارج (خروجی)', nodeName + ' — ' + nodeIp, 'دانلود از این سرور انجام می‌شود') +
-      '<div class="flow-arrow">←</div>' +
+      '<div class="flow-arrow">⇄</div>' +
+      flowNode('سرور خارج (خروجی)', nodeName + ' — ' + nodeIp, 'مقصد آپلود • منبع دانلود') +
+      '<div class="flow-arrow">⇄</div>' +
       flowNode('مقصد نهایی', dest, 'سرویس خروجی روی سرور خارج') +
       '</div>' +
       '<div class="row mt-12"><span class="tag">تونل نمایش‌داده‌شده: ' + S.esc(tunnel.name) + '</span>' + S.statusBadge(tunnel.status) + '</div>';
@@ -64,12 +64,12 @@
   function tunnelsTable(ov) {
     var list = ov.tunnels || [];
     if (!list.length) {
-      return '<div class="empty"><strong>هنوز تونلی ساخته نشده است</strong><p>پس از افزودن سرور خارجی، اولین تونل را بسازید تا ترافیک کاربران از ایران به خارج منتقل شود.</p><button type="button" class="btn btn-primary" data-goto="tunnels">ساخت تونل</button></div>';
+      return '<div class="empty"><strong>هنوز تونلی ساخته نشده است</strong><p>پس از افزودن سرور خارجی، اولین تونل را بسازید تا ترافیک کاربران از طریق ایران به سرور خارج و اینترنت منتقل شود.</p><button type="button" class="btn btn-primary" data-goto="tunnels">ساخت تونل</button></div>';
     }
     var rows = list.slice(0, 6).map(function (t) {
       return '<tr><td><b>' + S.esc(t.name) + '</b><div class="tag mt-8">' + S.esc(S.engineLabel(t.engine)) + '</div></td>' +
         '<td>' + S.statusBadge(t.enabled ? t.status : 'stopped') + '</td>' +
-        '<td class="mono">' + S.esc(t.public_port) + ' ← ' + S.esc(t.target_port) + '</td>' +
+        '<td class="mono">' + S.num(t.public_port + ' ⇄ ' + t.target_port) + '</td>' +
         '<td>' + S.esc(t.node_name || '—') + '</td>' +
         '<td class="small muted">' + S.timeAgo(t.last_check) + '</td></tr>';
     }).join('');
@@ -86,8 +86,8 @@
       var mem = S.pct(m.mem_used, m.mem_total);
       var hasMetrics = !!(m.hostname || m.timestamp);
       var traffic = hasMetrics
-        ? '<div class="small muted">دریافت: <b>' + S.esc(S.fmtBytes(m.rx_bytes)) + '</b> • ارسال: <b>' + S.esc(S.fmtBytes(m.tx_bytes)) + '</b></div>' +
-          '<div class="small faint">زنده: ↓ ' + S.esc(S.fmtRate(m.rx_rate)) + ' / ↑ ' + S.esc(S.fmtRate(m.tx_rate)) + (n.online ? '' : ' • آخرین مقدار') + '</div>'
+        ? '<div class="small muted">دریافت (RX): <b>' + S.num(S.fmtBytes(m.rx_bytes)) + '</b> • ارسال (TX): <b>' + S.num(S.fmtBytes(m.tx_bytes)) + '</b></div>' +
+          '<div class="small faint">زنده: ' + S.num('↓ ' + S.fmtRate(m.rx_rate)) + ' / ' + S.num('↑ ' + S.fmtRate(m.tx_rate)) + (n.online ? '' : ' • آخرین مقدار') + '</div>'
         : '<div class="small faint">ترافیک: —</div>';
       return '<tr><td><b>' + S.esc(n.name) + '</b><div class="small muted mono">' + S.esc(n.public_ip) + '</div>' + traffic + '</td>' +
         '<td>' + (n.enabled ? (n.online ? '<span class="badge ok">آنلاین</span>' : '<span class="badge err">آفلاین</span>') : '<span class="badge idle">غیرفعال</span>') + '</td>' +
@@ -131,6 +131,15 @@
     var diskPct = S.pct(m.disk_used, m.disk_total);
     var running = counts.running_tunnels || 0, totalT = counts.tunnels || 0;
     var online = counts.online_nodes || 0, totalN = counts.nodes || 0;
+    var transitRx = 0, transitTx = 0, transitCount = 0;
+    (ov.tunnels || []).forEach(function (t) {
+      if (!t.enabled) return;
+      if (t.status === 'running' || t.status === 'degraded') {
+        transitRx += Number(t.rx_bytes || 0);
+        transitTx += Number(t.tx_bytes || 0);
+        transitCount++;
+      }
+    });
 
     var cards =
       statCard('تونل‌های فعال', S.fa(running) + ' <small>از ' + S.fa(totalT) + '</small>',
@@ -139,11 +148,16 @@
       statCard('سرورهای خارجی آنلاین', S.fa(online) + ' <small>از ' + S.fa(totalN) + '</small>',
         totalN ? (online === totalN ? '<span class="badge ok">همه در دسترس</span>' : '<span class="badge warn">' + S.fa(totalN - online) + ' آفلاین</span>') : '<span class="muted">سروری ثبت نشده</span>',
         'nodes', 'violet') +
-      statCard('ترافیک سرور ایران',
-        '<span class="badge info">دریافت</span> ' + S.esc(S.fmtBytes(m.rx_bytes)) + ' &nbsp; <span class="badge ok">ارسال</span> ' + S.esc(S.fmtBytes(m.tx_bytes)),
-        'زنده: دریافت ' + S.esc(S.fmtRate(m.rx_rate)) + ' • ارسال ' + S.esc(S.fmtRate(m.tx_rate)) +
-        '<span class="faint" style="width:100%;font-size:11px">کل از زمان روشن شدن سرور • دانلود سرور = دریافت (RX) • آپلود سرور = ارسال (TX)</span>',
-        'path', 'green') +
+      statCard('ترافیک کارت شبکه سرور ایران',
+        '<div class="traffic-kpis">' +
+        '<div class="traffic-kpi"><span class="k">دریافت کارت شبکه (RX)</span><b>' + S.num(S.fmtBytes(m.rx_bytes)) + '</b></div>' +
+        '<div class="traffic-kpi"><span class="k">ارسال کارت شبکه (TX)</span><b>' + S.num(S.fmtBytes(m.tx_bytes)) + '</b></div>' +
+        '</div>',
+        '<div class="traffic-kpis" style="gap:6px">' +
+        '<div class="row" style="gap:10px"><span>زنده:</span><span>دریافت <b>' + S.num(S.fmtRate(m.rx_rate)) + '</b></span><span>ارسال <b>' + S.num(S.fmtRate(m.tx_rate)) + '</b></span></div>' +
+        '<span class="traffic-note">شمارندهٔ کارت شبکهٔ فیزیکی؛ بسته‌های GRE و ترافیک کاربران را با هم می‌شمارد. برای تفکیک آپلود و دانلود کاربران، کارت «ترافیک عبوری کاربران از تونل» را ببینید.</span>' +
+        '</div>',
+        'path', 'green', 'traffic-card') +
       statCard('منابع سرور ایران', 'CPU ' + S.fa(Math.round(Number(m.cpu_percent || 0))) + '٪',
         '<div style="width:100%">' +
         '<div class="meter ' + S.meterClass(Number(m.cpu_percent || 0)) + '" title="پردازنده"><i style="width:' + Math.min(100, Number(m.cpu_percent || 0)).toFixed(1) + '%"></i></div>' +
@@ -160,7 +174,16 @@
       '<div class="grid grid-4">' + cards + '</div>' +
 
       '<div class="card mt-20">' +
-      '<div class="card-title"><h3>مسیر ترافیک</h3><span class="hint">کاربر ← سرور ایران ← تونل ← سرور خارج ← اینترنت</span></div>' +
+      '<div class="card-title"><h3>ترافیک عبوری کاربران از تونل</h3><span class="hint">شمارندهٔ GRE سمت ایران — ' + S.fa(transitCount) + ' تونل فعال — جدا محاسبه می‌شود</span></div>' +
+      '<div class="traffic-summary">' +
+      '<div class="traffic-kpi big"><span class="k">دانلود کاربران — بازگشت از سرور خارج به ایران (RX تونل)</span><b>' + S.num(S.fmtBytes(transitRx)) + '</b></div>' +
+      '<div class="traffic-kpi big"><span class="k">آپلود کاربران — ارسال از ایران به سرور خارج (TX تونل)</span><b>' + S.num(S.fmtBytes(transitTx)) + '</b></div>' +
+      '</div>' +
+      '<div class="traffic-note mt-12">آپلود کاربر از ایران به سرویس مقصد در سرور خارج می‌رود و دانلود کاربر از سرور خارج به ایران برمی‌گردد؛ به همین دلیل در حالت تونل، هر دو جهت از تونل و سرور ایران عبور می‌کنند. این اعداد فقط از تونل‌های فعال یا معیوب جمع می‌شوند و جدا از شمارندهٔ کارت شبکه هستند.</div>' +
+      '</div>' +
+
+      '<div class="card mt-20">' +
+      '<div class="card-title"><h3>مسیر ترافیک</h3><span class="hint">آپلود: کاربر به ایران و سپس به سرور خارج • دانلود: از سرور خارج به ایران و سپس به کاربر</span></div>' +
       flowHtml(ov) +
       '</div>' +
 

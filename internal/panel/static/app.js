@@ -62,6 +62,12 @@
     return fmtBytes(n) + '/s';
   }
 
+  // num wraps a formatted number/unit in an LTR isolated span so RTL layout
+  // never reorders digits, units or arrows inside mixed Persian text.
+  function num(v) {
+    return '<span class="num" dir="ltr">' + esc(v) + '</span>';
+  }
+
   function fmtNum(n, d) {
     var num = Number(n);
     if (!isFinite(num)) return '—';
@@ -542,9 +548,10 @@
       '<header class="topbar">' +
       '<div class="topbar-title"><h1 id="pg-title">' + esc(PRODUCT) + '</h1><p id="pg-sub"></p></div>' +
       '<div class="topbar-right">' +
-      '<button type="button" class="btn btn-ghost btn-sm" id="btn-refresh" title="به‌روزرسانی">' + icon('refresh') + '<span>به‌روزرسانی</span></button>' +
+      '<button type="button" class="btn btn-ghost btn-sm" id="btn-refresh" title="تازه‌سازی داده‌ها" aria-label="تازه‌سازی داده‌ها">' + icon('refresh') + '</button>' +
+      '<button type="button" class="btn btn-primary btn-sm" id="btn-update" title="بررسی و نصب بروزرسانی پنل">' + icon('download') + '<span class="tb-label">بروزرسانی پنل</span></button>' +
       '<div class="user-chip"><span class="dot"></span><span class="user-name">' + esc(state.user || 'مدیر') + '</span></div>' +
-      '<button type="button" class="btn btn-ghost btn-sm" id="btn-logout" title="خروج">' + icon('logout') + '<span>خروج</span></button>' +
+      '<button type="button" class="btn btn-ghost btn-sm" id="btn-logout" title="خروج">' + icon('logout') + '<span class="tb-label">خروج</span></button>' +
       '</div></header>' +
       '<main class="main" id="view"><div class="boot-screen"><div class="spinner"></div><p>در حال بارگذاری…</p></div></main>' +
       '</div>' +
@@ -643,6 +650,7 @@
     fa: fa,
     fmtBytes: fmtBytes,
     fmtRate: fmtRate,
+    num: num,
     fmtNum: fmtNum,
     fmtDate: fmtDate,
     fmtMs: fmtMs,
@@ -706,16 +714,97 @@
     var refreshBtn = document.getElementById('btn-refresh');
     if (refreshBtn) {
       refreshBtn.addEventListener('click', function () {
-        if (typeof SVP.currentRefresh !== 'function') return;
-        busy(refreshBtn, true, 'در حال به‌روزرسانی…');
+        if (typeof SVP.currentRefresh !== 'function') {
+          toast('این صفحه قابلیت تازه‌سازی داده ندارد؛ صفحه را دوباره باز کنید.', 'warn');
+          return;
+        }
+        busy(refreshBtn, true, '');
         Promise.resolve().then(function () { return SVP.currentRefresh(); }).then(function () {
           busy(refreshBtn, false);
         }, function (e) {
           busy(refreshBtn, false);
-          toast(e.message || 'به‌روزرسانی ناموفق بود', 'err');
+          toast(e.message || 'تازه‌سازی داده‌ها ناموفق بود', 'err');
         });
       });
     }
+    var updateBtn = document.getElementById('btn-update');
+    if (updateBtn) {
+      updateBtn.addEventListener('click', function () { checkPanelUpdate(updateBtn); });
+    }
+  }
+
+  /* ------------------------------------------------------------------ *
+   *  panel self-update (server downloads, verifies and installs release)
+   * ------------------------------------------------------------------ */
+
+  function waitForPanelRestart(attempts) {
+    attempts = attempts || 0;
+    fetch(BASE + '/api/me', { method: 'GET', credentials: 'same-origin', cache: 'no-store' }).then(function (res) {
+      if (res.status >= 500) throw new Error('panel restarting');
+      window.location.reload();
+    }, function () {
+      if (attempts >= 45) {
+        toast('پنل دوباره در دسترس نشد؛ چند لحظه بعد صفحه را دستی تازه کنید یا وضعیت سرویس را بررسی کنید.', 'err', 12000);
+        return;
+      }
+      setTimeout(function () { waitForPanelRestart(attempts + 1); }, 2000);
+    });
+  }
+
+  function applyPanelUpdate(btn) {
+    busy(btn, true, 'در حال بروزرسانی…');
+    toast('در حال دانلود و نصب نسخه جدید؛ این کار ممکن است چند دقیقه طول بکشد…', 'ok', 7000);
+    api('/update/apply', { method: 'POST', body: {} }).then(function (res) {
+      busy(btn, false);
+      toast(res.note || 'بروزرسانی با موفقیت نصب شد.', 'ok', 10000);
+      if (res.restarting) {
+        setTimeout(function () { waitForPanelRestart(0); }, 1200);
+        return;
+      }
+      modal({
+        title: 'بروزرسانی نصب شد',
+        body: '<p class="muted" style="margin:0 0 10px;line-height:1.9">' + esc(res.note || ('نسخه ' + (res.to || 'جدید') + ' نصب شد.')) + '</p>' +
+          '<div class="form-note">این پنل خارج از systemd اجرا می‌شود؛ برای اعمال نسخه جدید سرویس <span class="mono">speedvpntunell</span> را ری‌استارت کنید و سپس صفحه را دوباره باز کنید.</div>' +
+          '<div class="modal-foot"><button type="button" class="btn btn-primary" data-modal-close>متوجه شدم</button></div>'
+      });
+    }, function (e) {
+      busy(btn, false);
+      toast(e.message || 'بروزرسانی ناموفق بود', 'err', 12000);
+    });
+  }
+
+  function checkPanelUpdate(btn) {
+    busy(btn, true, 'بررسی بروزرسانی…');
+    api('/update/check').then(function (res) {
+      busy(btn, false);
+      if (!res.update_available) {
+        toast('پنل روی آخرین نسخه است (' + (res.current || state.version) + ').', 'ok', 6000);
+        return;
+      }
+      if (!res.can_update) {
+        modal({
+          title: 'بروزرسانی پنل',
+          body: '<p class="muted" style="margin:0 0 10px;line-height:1.9">نسخه جدید <b>' + esc(res.latest || '') + '</b> موجود است، اما بروزرسانی خودکار روی این سرور ممکن نیست:</p>' +
+            '<div class="banner"><span class="b-ico">⚠</span><div>' + esc(res.reason || 'پلتفرم پشتیبانی نمی‌شود.') + '</div></div>' +
+            '<div class="form-note mt-12">برای بروزرسانی دستی از سرور، دستور نصبی <span class="mono">install.sh update</span> را اجرا کنید.</div>' +
+            '<div class="modal-foot"><button type="button" class="btn btn-primary" data-modal-close>باشه</button></div>'
+        });
+        return;
+      }
+      var notes = String(res.release_notes || '').trim();
+      if (notes.length > 700) notes = notes.slice(0, 700) + '…';
+      confirmDlg({
+        title: 'بروزرسانی پنل',
+        message: 'نسخه جدید ' + (res.latest || '') + ' موجود است (نسخه فعلی: ' + (res.current || state.version) + ').\n\nفایل ' + (res.asset || '') + ' از GitHub دانلود، هش SHA-256 بررسی و نصب می‌شود؛ سپس پنل به‌طور خودکار ری‌استارت می‌شود و تونل‌ها چند ثانیه قطع می‌شوند.',
+        extraHtml: notes ? '<div class="update-notes">' + esc(notes) + '</div>' : '',
+        ok: 'دانلود و نصب بروزرسانی'
+      }).then(function (yes) {
+        if (yes) applyPanelUpdate(btn);
+      });
+    }, function (e) {
+      busy(btn, false);
+      toast(e.message || 'بررسی بروزرسانی ناموفق بود', 'err', 12000);
+    });
   }
 
   document.addEventListener('click', function (ev) {

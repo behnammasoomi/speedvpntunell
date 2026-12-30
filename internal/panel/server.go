@@ -65,7 +65,8 @@ type Server struct {
 	setupCode  string
 	setupCodeM sync.Mutex
 
-	opMu sync.Mutex
+	opMu     sync.Mutex
+	updateMu sync.Mutex
 
 	// background health state
 	healthMu     sync.Mutex
@@ -326,6 +327,9 @@ func (s *Server) apiHandler() http.Handler {
 	mux.HandleFunc("GET /api/settings", s.requireAuth(s.handleSettingsGet))
 	mux.HandleFunc("PUT /api/settings", s.requireAuth(s.handleSettingsUpdate))
 	mux.HandleFunc("POST /api/notify/test", s.requireAuth(s.handleNotifyTest))
+
+	mux.HandleFunc("GET /api/update/check", s.requireAuth(s.handleUpdateCheck))
+	mux.HandleFunc("POST /api/update/apply", s.requireAuth(s.handleUpdateApply))
 
 	mux.HandleFunc("GET /api/logs", s.requireAuth(s.handleLogsAudit))
 	mux.HandleFunc("GET /api/logs/files", s.requireAuth(s.handleLogFiles))

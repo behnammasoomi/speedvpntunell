@@ -44,11 +44,11 @@
         'بار: ' + S.fmtNum(m.load1, 2) + ' • آپ‌تایم: ' + S.esc(S.fmtUptime(m.uptime_sec)) +
         '</div>' +
         '<div class="traffic-strip">' +
-        '<span>دریافت زنده: <b>↓ ' + S.esc(S.fmtRate(m.rx_rate)) + '</b></span>' +
-        '<span>ارسال زنده: <b>↑ ' + S.esc(S.fmtRate(m.tx_rate)) + '</b></span>' +
-        '<span>کل دریافت (RX): <b>' + S.esc(S.fmtBytes(m.rx_bytes)) + '</b></span>' +
-        '<span>کل ارسال (TX): <b>' + S.esc(S.fmtBytes(m.tx_bytes)) + '</b></span>' +
-        '<span class="faint">از زمان روشن شدن سرور • دانلود سرور = دریافت، آپلود سرور = ارسال</span>' +
+        '<span>دریافت زنده: <b>' + S.num('↓ ' + S.fmtRate(m.rx_rate)) + '</b></span>' +
+        '<span>ارسال زنده: <b>' + S.num('↑ ' + S.fmtRate(m.tx_rate)) + '</b></span>' +
+        '<span>کل دریافت (RX): <b>' + S.num(S.fmtBytes(m.rx_bytes)) + '</b></span>' +
+        '<span>کل ارسال (TX): <b>' + S.num(S.fmtBytes(m.tx_bytes)) + '</b></span>' +
+        '<span class="faint">کارت شبکهٔ سرور خارج؛ شامل ترافیک تونل و اینترنت • از زمان روشن شدن سرور</span>' +
         '</div>';
     }
 
@@ -155,7 +155,7 @@
   }
 
   function draw(root, nodes) {
-    var head = S.pageHead('سرورهای خارجی', 'این سرورها خروجی ترافیک (دانلود) را فراهم می‌کنند. روی هر سرور خارجی عامل (Agent) نصب می‌شود تا پنل ایران بتواند تونل را روی آن راه‌اندازی کند.',
+    var head = S.pageHead('سرورهای خارجی', 'این سرورها خروجی اینترنت برای کاربران هستند؛ آپلود کاربر به آن‌ها می‌رود و دانلود کاربر از آن‌ها برمی‌گردد. روی هر سرور خارجی عامل (Agent) نصب می‌شود تا پنل ایران بتواند تونل را روی آن راه‌اندازی کند.',
       '<button type="button" class="btn btn-primary" data-action="add">' + S.icon('plus') + ' افزودن سرور خارجی</button>');
     if (!nodes.length) {
       root.innerHTML = head + S.dryBanner() +

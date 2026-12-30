@@ -69,28 +69,10 @@ func readPlatformMetrics() (rawMetrics, error) {
 		r.DiskUsed = subClamp(r.DiskTotal, free)
 	}
 	if b, err := os.ReadFile("/proc/net/dev"); err == nil {
-		sc := bufio.NewScanner(strings.NewReader(string(b)))
-		var rx, tx uint64
-		for sc.Scan() {
-			line := strings.TrimSpace(sc.Text())
-			if !strings.Contains(line, ":") {
-				continue
-			}
-			parts := strings.SplitN(line, ":", 2)
-			name := strings.TrimSpace(parts[0])
-			if name == "lo" {
-				continue
-			}
-			fields := strings.Fields(parts[1])
-			if len(fields) < 16 {
-				continue
-			}
-			a, _ := strconv.ParseUint(fields[0], 10, 64)
-			b, _ := strconv.ParseUint(fields[8], 10, 64)
-			rx += a
-			tx += b
+		rx, tx, ok := parseNetDev(string(b))
+		if ok {
+			r.RXBytes, r.TXBytes, r.HasNet = rx, tx, true
 		}
-		r.RXBytes, r.TXBytes, r.HasNet = rx, tx, true
 	}
 	return r, nil
 }

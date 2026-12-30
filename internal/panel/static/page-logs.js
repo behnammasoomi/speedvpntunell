@@ -32,6 +32,7 @@
     'backup.export': 'خروجی بکاپ',
     'backup.import': 'بازگردانی بکاپ',
     'settings.update': 'به‌روزرسانی تنظیمات',
+    'panel.update': 'بروزرسانی پنل',
     'notify.test': 'ارسال پیام آزمایشی'
   };
 
@@ -94,7 +95,7 @@
             '<div id="log-file-view">' + view + '</div></div></div>';
         }
         root.innerHTML = S.pageHead('گزارش‌ها و لاگ‌ها', 'رویدادهای مدیریتی، تغییرات خودکار وضعیت و لاگ فرآیندهای تونل روی سرور ایران.',
-          '<button type="button" class="btn btn-ghost btn-sm" id="logs-refresh">' + S.icon('refresh') + ' به‌روزرسانی</button>') +
+          '<button type="button" class="btn btn-ghost btn-sm" id="logs-refresh">' + S.icon('refresh') + ' تازه‌سازی</button>') +
           tabsHtml() + body;
       }
 

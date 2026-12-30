@@ -818,13 +818,17 @@ func (s *Server) applyTunnelLocked(ctx context.Context, t model.Tunnel, node mod
 		}
 		res.Message = "سرور ایران فعال است؛ وضعیت سرور خارج: " + msg
 		res.Error = res.Message
-		s.saveTunnelStatus(t.ID, state, res.Message, pickLatency(hubSt.LatencyMS, nodeSt.LatencyMS), hubSt.RXBytes+nodeSt.RXBytes, hubSt.TXBytes+nodeSt.TXBytes)
+		// Persist only the hub GRE counters: they match the user-visible
+		// direction on the Iran side (RX = downloads returning from abroad,
+		// TX = uploads going to the foreign node) and avoid mixing in the
+		// node's mirrored counters.
+		s.saveTunnelStatus(t.ID, state, res.Message, pickLatency(hubSt.LatencyMS, nodeSt.LatencyMS), hubSt.RXBytes, hubSt.TXBytes)
 		return res
 	}
 
 	res.OK = true
 	res.Message = "تونل روی سرور ایران و سرور خارج فعال است"
-	s.saveTunnelStatus(t.ID, model.StatusRunning, res.Message, pickLatency(hubSt.LatencyMS, nodeSt.LatencyMS), hubSt.RXBytes+nodeSt.RXBytes, hubSt.TXBytes+nodeSt.TXBytes)
+	s.saveTunnelStatus(t.ID, model.StatusRunning, res.Message, pickLatency(hubSt.LatencyMS, nodeSt.LatencyMS), hubSt.RXBytes, hubSt.TXBytes)
 	return res
 }
 
@@ -912,13 +916,12 @@ func (s *Server) refreshTunnelLocked(ctx context.Context, t model.Tunnel, node m
 		res.Error = msg
 	}
 	lat := hubSt.LatencyMS
-	rx, tx := hubSt.RXBytes, hubSt.TXBytes
 	if nodeSt != nil {
 		lat = pickLatency(lat, nodeSt.LatencyMS)
-		rx += nodeSt.RXBytes
-		tx += nodeSt.TXBytes
 	}
-	s.saveTunnelStatus(t.ID, state, msg, lat, rx, tx)
+	// Store the hub-side GRE counters only so tunnel RX is the download
+	// returning from the foreign node and TX is the upload heading out.
+	s.saveTunnelStatus(t.ID, state, msg, lat, hubSt.RXBytes, hubSt.TXBytes)
 	return res
 }
 

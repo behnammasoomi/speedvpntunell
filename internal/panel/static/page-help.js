@@ -86,16 +86,16 @@
         '<div class="card-title"><h3>معماری در یک نگاه</h3><span class="hint">جریان ترافیک کاربر</span></div>' +
         '<div class="flow">' +
         '<div class="flow-node accent"><span class="t">کاربر / کلاینت</span><span class="v">اتصال به پورت عمومی</span><span class="s">آی‌پی سرور ایران</span></div>' +
-        '<div class="flow-arrow">←</div>' +
+        '<div class="flow-arrow">⇄</div>' +
         '<div class="flow-node"><span class="t">سرور ایران (Hub)</span><span class="v">پنل + موتور تونل</span><span class="s">frps / Backhaul server / رله TCP</span></div>' +
-        '<div class="flow-arrow">←</div>' +
+        '<div class="flow-arrow">⇄</div>' +
         '<div class="flow-node"><span class="t">لینک GRE</span><span class="v">10.210.x.y/30</span><span class="s">تونل خصوصی بین دو سرور</span></div>' +
-        '<div class="flow-arrow">←</div>' +
+        '<div class="flow-arrow">⇄</div>' +
         '<div class="flow-node"><span class="t">سرور خارج (Node)</span><span class="v">عامل + موتور تونل</span><span class="s">frpc / Backhaul client / Xray VLESS</span></div>' +
-        '<div class="flow-arrow">←</div>' +
-        '<div class="flow-node"><span class="t">مقصد / اینترنت</span><span class="v">سرویس خروجی</span><span class="s">دانلود از این مسیر انجام می‌شود</span></div>' +
+        '<div class="flow-arrow">⇄</div>' +
+        '<div class="flow-node"><span class="t">مقصد / اینترنت</span><span class="v">سرویس خروجی</span><span class="s">مقصد آپلود • منبع دانلود</span></div>' +
         '</div>' +
-        '<div class="form-note mt-12">ترافیک کاربر روی سرور ایران پذیرفته می‌شود، از روی لینک GRE به سرور خارج می‌رود و از آنجا به اینترنت/سرویس مقصد می‌رسد. پنل فقط روی سرور ایران اجرا می‌شود و از طریق یک عامل (Agent) HTTPS روی هر سرور خارج، تونل‌ها را کنترل می‌کند.</div>' +
+        '<div class="form-note mt-12">در معماری GRE+FRP کاربر فقط به سرور ایران وصل می‌شود: آپلود کاربر از ایران از روی لینک GRE به سرور خارج و اینترنت می‌رود و دانلود کاربر از اینترنت/سرویس مقصد از همان مسیر به ایران و سپس به کاربر برمی‌گردد. پنل فقط روی سرور ایران اجرا می‌شود و از طریق یک عامل (Agent) HTTPS روی هر سرور خارج، تونل‌ها را کنترل می‌کند.</div>' +
         '</div>' +
 
         '<div class="card mt-20">' +

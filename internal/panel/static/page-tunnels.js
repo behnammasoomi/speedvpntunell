@@ -41,36 +41,43 @@
 
     var route = '<div class="tunnel-route">' +
       routePart('ورودی کاربران (ایران)', hubIP(t) + ':' + t.public_port) +
-      '<span class="route-sep">←</span>' +
+      '<span class="route-sep">' + S.num('⇄') + '</span>' +
       routePart('موتور', engineText) +
-      '<span class="route-sep">←</span>' +
+      '<span class="route-sep">' + S.num('⇄') + '</span>' +
       routePart('سرور خارج', nodeName + (nodeIp ? ' (' + nodeIp + ')' : '')) +
-      '<span class="route-sep">←</span>' +
+      '<span class="route-sep">' + S.num('⇄') + '</span>' +
       routePart(targetLabel, targetVal) +
       '</div>';
 
-    var greTxt = (t.gre_local_ip || t.gre_remote_ip) ? (t.gre_local_ip + ' ⇄ ' + t.gre_remote_ip) : '—';
+    var greTxt = (t.gre_local_ip || t.gre_remote_ip) ? S.num(t.gre_local_ip + ' ⇄ ' + t.gre_remote_ip) : '—';
     var meta = '<div class="tunnel-meta">' +
-      '<span>GRE: <b>' + S.esc(greTxt) + '</b></span>' +
+      '<span>GRE: <b>' + greTxt + '</b></span>' +
       (t.hub_iface ? '<span>اینترفیس: <b>' + S.esc(t.hub_iface) + '</b></span>' : '<span>اینترفیس: <b>خودکار</b></span>') +
       (t.gre_key ? '<span>کلید GRE: <b>' + S.esc(t.gre_key) + '</b></span>' : '') +
       (t.control_port ? '<span>پورت کنترل: <b>' + S.esc(t.control_port) + '</b></span>' : '') +
       '<span>پروتکل: <b>' + S.esc(String(t.protocol || 'tcp').toUpperCase()) + '</b></span>' +
       '<span>آخرین بررسی: <b>' + (t.last_check ? S.timeAgo(t.last_check) : '—') + '</b></span>' +
       (t.latency_ms ? '<span>تأخیر: <b>' + S.fmtMs(t.latency_ms) + '</b></span>' : '') +
-      (t.rx_bytes || t.tx_bytes ? '<span>ترافیک تونل (GRE) — دریافت: <b>' + S.esc(S.fmtBytes(t.rx_bytes)) + '</b> • ارسال: <b>' + S.esc(S.fmtBytes(t.tx_bytes)) + '</b></span>' : '') +
       '</div>';
+
+    var tunnelTraffic = (t.rx_bytes || t.tx_bytes)
+      ? '<div class="traffic-strip">' +
+        '<span>ترافیک عبوری تونل (GRE سمت ایران، بدون سربار تونل):</span>' +
+        '<span>دانلود کاربران — بازگشت از سرور خارج به ایران (RX): <b>' + S.num(S.fmtBytes(t.rx_bytes)) + '</b></span>' +
+        '<span>آپلود کاربران — ارسال از ایران به سرور خارج (TX): <b>' + S.num(S.fmtBytes(t.tx_bytes)) + '</b></span>' +
+        '</div>'
+      : '';
 
     var nodeMetrics = (node && node.metrics) || {};
     var nodeTraffic = '';
     if (node) {
       var nodeHasMetrics = !!(nodeMetrics.hostname || nodeMetrics.timestamp);
       nodeTraffic = '<div class="traffic-strip">' +
-        '<span>ترافیک سرور خارج (' + S.esc(node.name) + '):</span>' +
+        '<span>ترافیک کارت شبکه سرور خارج (' + S.esc(node.name) + '):</span>' +
         (nodeHasMetrics
-          ? '<span>دریافت: <b>' + S.esc(S.fmtBytes(nodeMetrics.rx_bytes)) + '</b> <small class="faint">↓ ' + S.esc(S.fmtRate(nodeMetrics.rx_rate)) + '</small></span>' +
-            '<span>ارسال: <b>' + S.esc(S.fmtBytes(nodeMetrics.tx_bytes)) + '</b> <small class="faint">↑ ' + S.esc(S.fmtRate(nodeMetrics.tx_rate)) + '</small></span>' +
-            '<span class="faint">دانلود سرور = دریافت (RX) • ' + (node.online ? 'از زمان روشن شدن سرور' : 'آخرین مقدار — سرور آفلاین') + '</span>'
+          ? '<span>دریافت (RX): <b>' + S.num(S.fmtBytes(nodeMetrics.rx_bytes)) + '</b> <small class="faint">' + S.num('↓ ' + S.fmtRate(nodeMetrics.rx_rate)) + '</small></span>' +
+            '<span>ارسال (TX): <b>' + S.num(S.fmtBytes(nodeMetrics.tx_bytes)) + '</b> <small class="faint">' + S.num('↑ ' + S.fmtRate(nodeMetrics.tx_rate)) + '</small></span>' +
+            '<span class="faint">شامل ترافیک تونل و اینترنت • ' + (node.online ? 'از زمان روشن شدن سرور' : 'آخرین مقدار — سرور آفلاین') + '</span>'
           : '<span class="faint">' + (node.online ? 'در انتظار گزارش ترافیک از عامل' : 'سرور خارج آفلاین است') + '</span>') +
         '</div>';
     }
@@ -108,6 +115,7 @@
       '</div>' +
       route +
       meta +
+      tunnelTraffic +
       nodeTraffic +
       (t.status_message ? '<div class="tunnel-msg">پیام وضعیت: ' + S.esc(t.status_message) + '</div>' : '') +
       clientLink +
@@ -361,7 +369,7 @@
       var nodes = [];
 
       function draw() {
-        var head = S.pageHead('تونل‌ها', 'هر تونل پورت عمومی سرور ایران را از طریق GRE به سرویس مقصد روی سرور خارج متصل می‌کند؛ آپلود از ایران وارد و دانلود از سرور خارج انجام می‌شود.',
+        var head = S.pageHead('تونل‌ها', 'هر تونل پورت عمومی سرور ایران را از طریق GRE به سرویس مقصد روی سرور خارج متصل می‌کند؛ آپلود کاربر از ایران به خارج و دانلود کاربر از خارج به ایران از همین تونل عبور می‌کند.',
           '<button type="button" class="btn btn-primary" data-action="new">' + S.icon('plus') + ' تونل جدید</button>');
         var body;
         if (!tunnels.length) {
