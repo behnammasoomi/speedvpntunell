@@ -120,32 +120,30 @@ const Tunnels: React.FC = () => {
       key: 'actions',
       width: 220,
       fixed: 'right',
-      render: (_: any, record: any) => (
-        <Space size="small">
-          <Button type="link" icon={<EyeOutlined />} size="small" onClick={() => viewTunnel(record)} />
-          <Button type="link" icon={<SettingOutlined />} size="small" onClick={() => editTunnel(record)} />
-          <Dropdown overlay={({
-            items: [
-              { label: 'شروع', key: 'start', icon: <PlayOutlined />, onClick: () => handleStart(record) },
-              { label: 'توقف', key: 'stop', icon: <StopOutlined />, onClick: () => handleStop(record) },
-              { label: 'ری‌استارت', key: 'restart', icon: <ReloadIcon />, onClick: () => handleRestart(record) },
-              { type: 'divider' },
-              { label: 'اتوپایلوت', key: 'autopilot', icon: <SettingOutlined />, onClick: () => openAutopilotModal(record) },
-              { label: 'دانلود مستقیم', key: 'download', icon: <DownloadOutlined />, onClick: () => openDownloadModal(record) },
-              { label: 'سلامت تونل', key: 'health', icon: <DashboardOutlined />, onClick: () => openHealthModal(record) },
-              { label: 'همگام‌سازی ۳x-ui', key: 'sync', icon: <SyncOutlined />, onClick: () => handleSync(record) },
-              { type: 'divider' },
-              { label: 'حذف', key: 'delete', icon: <DeleteOutlined />, danger: true, onClick: () => confirmDelete(record) },
-            ]
-          )}
-            trigger={['click']}
-          >
-            <Button type="link" icon={<SettingOutlined />} size="small" />
-          </Dropdown>
-        </Space>
-      ),
+      render: (_: any, record: any) => {
+        const menuItems = [
+          { label: 'شروع', key: 'start', icon: <PlayOutlined />, onClick: () => handleStart(record) },
+          { label: 'توقف', key: 'stop', icon: <StopOutlined />, onClick: () => handleStop(record) },
+          { label: 'ری‌استارت', key: 'restart', icon: <ReloadIcon />, onClick: () => handleRestart(record) },
+          { type: 'divider' },
+          { label: 'اتوپایلوت', key: 'autopilot', icon: <SettingOutlined />, onClick: () => openAutopilotModal(record) },
+          { label: 'دانلود مستقیم', key: 'download', icon: <DownloadOutlined />, onClick: () => openDownloadModal(record) },
+          { label: 'سلامت تونل', key: 'health', icon: <DashboardOutlined />, onClick: () => openHealthModal(record) },
+          { label: 'همگام‌سازی ۳x-ui', key: 'sync', icon: <SyncOutlined />, onClick: () => handleSync(record) },
+          { type: 'divider' },
+          { label: 'حذف', key: 'delete', icon: <DeleteOutlined />, danger: true, onClick: () => confirmDelete(record) },
+        ];
+        return (
+          <Space size="small">
+            <Button type="link" icon={<EyeOutlined />} size="small" onClick={() => viewTunnel(record)} />
+            <Button type="link" icon={<SettingOutlined />} size="small" onClick={() => editTunnel(record)} />
+            <Dropdown menu={{ items: menuItems }} trigger={['click']}>
+              <Button type="link" icon={<SettingOutlined />} size="small" />
+            </Dropdown>
+          </Space>
+        );
+      },
     },
-  ];
 
   const handleSearch = (value: string) => {
     setSearchText(value);

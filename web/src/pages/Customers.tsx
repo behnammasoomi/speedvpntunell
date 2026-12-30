@@ -68,7 +68,7 @@ const Customers: React.FC = () => {
       <Space size="small">
         <Button type="link" icon={<EyeOutlined />} size="small" onClick={() => viewCustomer(record)} />
         <Button type="link" icon={<SettingOutlined />} size="small" onClick={() => editCustomer(record)} />
-        <Dropdown overlay={({ items: [
+        <Dropdown menu={{ items: [
           { label: 'تمدید اشتراک', key: 'renew', icon: <ClockCircleOutlined />, onClick: () => renewModal(record) },
           { label: record.is_blocked ? 'رفع مسدودی' : 'مسدود کردن', key: 'block', icon: record.is_blocked ? <CheckCircleOutlined /> : <CloseCircleOutlined />, onClick: () => toggleBlock(record) },
           { label: 'لینک اشتراک', key: 'sub', icon: <KeyOutlined />, onClick: () => showSubLink(record) },

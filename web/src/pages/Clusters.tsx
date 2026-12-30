@@ -185,18 +185,22 @@ const Clusters: React.FC = () => {
             { title: 'پورت هاب', dataIndex: 'hub_port', key: 'hub_port', width: 100 },
             { title: 'وضعیت', dataIndex: 'enabled', key: 'enabled', width: 80, render: (val: boolean) => <Tag color={val ? 'success' : 'default'>{val ? 'فعال' : 'غیرفعال'}</Tag> },
             { title: 'سرورها', key: 'nodes_count', width: 80, render: (_: any, record: any) => record.nodes?.length || 0 },
-            { title: 'اکشن‌ها', key: 'actions', width: 200, fixed: 'right', render: (_: any, record: any) => (
-              <Space size="small">
-                <Button type="link" icon={<EyeOutlined />} size="small" onClick={() => viewCluster(record)} />
-                <Button type="link" icon={<SettingOutlined />} size="small" onClick={() => editCluster(record)} />
-                <Dropdown overlay={({ items: [
+            { title: 'اکشن‌ها', key: 'actions', width: 200, fixed: 'right', render: (_: any, record: any) => {
+                const menuItems = [
                   { label: record.enabled ? 'غیرفعال' : 'فعال', key: 'toggle', icon: record.enabled ? <StopOutlined /> : <PlayOutlined />, onClick: () => toggleCluster(record) },
                   { type: 'divider' },
                   { label: 'حذف', key: 'delete', icon: <DeleteOutlined />, danger: true, onClick: () => confirmDelete(record) },
-                ]} trigger={['click']}>
-                  <Button type="link" icon={<SettingOutlined />} size="small" />
-                </Dropdown>
-              )} />
+                ];
+                return (
+                  <Space size="small">
+                    <Button type="link" icon={<EyeOutlined />} size="small" onClick={() => viewCluster(record)} />
+                    <Button type="link" icon={<SettingOutlined />} size="small" onClick={() => editCluster(record)} />
+                    <Dropdown menu={{ items: menuItems }} trigger={['click']}>
+                      <Button type="link" icon={<SettingOutlined />} size="small" />
+                    </Dropdown>
+                  </Space>
+                );
+              }} />
             )} />
           ],
           dataSource: clusters,

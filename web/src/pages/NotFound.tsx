@@ -30,7 +30,8 @@ const NotFound: React.FC = () => {
         <div className={styles.extraInfo}>
           <SmileOutlined style={{ fontSize: 48, color: '#d9d9d9', marginBottom: 16 }} />
           <p style={{ color: '#8c8c8c', margin: 0 }}>
-            مسیر درخواستی: <code style={{ background: '#f5f5f5', padding: '2px 6px', borderRadius: 4px }}>{location.pathname}</code>
+            <span>مسیر درخواستی: </span>
+            <code style={{ background: '#f5f5f5', padding: '2px 6px', borderRadius: 4px }}>{location.pathname}</code>
           </p>
           <p style={{ color: '#bfbfbf', margin: '8px 0 0', fontSize: 12 }}>
             اگر فکر می‌کنید این اشتباه است، با پشتیبانی تماس بگیرید.
