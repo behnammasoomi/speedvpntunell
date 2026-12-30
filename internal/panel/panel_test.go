@@ -802,6 +802,105 @@ func TestPanelFullFlow(t *testing.T) {
 	expectStatus(t, "xray update bad sni", xrayUpdate(map[string]any{"server_name": "bad host!"}), http.StatusBadRequest)
 	expectStatus(t, "xray update bad flow", xrayUpdate(map[string]any{"flow": "bogus"}), http.StatusBadRequest)
 
+	// ---------- Xray Direct Download (XHTTP + REALITY) ----------
+	resp = p.request(http.MethodPost, "/panel/api/tunnels", map[string]any{
+		"name": "Xray Direct", "node_id": nodeID, "engine": "xray", "protocol": "tcp",
+		"public_port": 9444, "target_port": 10444, "auto_start": false,
+		"engine_config": map[string]any{
+			"direct_download": true, "path": "custom/xhttp", "flow": "xtls-rprx-vision",
+			"uuid": "attacker-supplied",
+		},
+	})
+	expectStatus(t, "create xray direct", resp, http.StatusCreated)
+	xd := resp.obj(t)["tunnel"].(map[string]any)
+	xdID := xd["id"].(string)
+	xdc := xd["engine_config"].(map[string]any)
+	if xd["direct_download"] != true || xd["node_public_ip"] != "198.51.100.20" ||
+		xdc["direct_download"] != true || xdc["path"] != "/custom/xhttp" || xdc["uuid"] == "attacker-supplied" {
+		t.Fatalf("unexpected xray direct tunnel: %+v", xd)
+	}
+	directLink, _ := xd["direct_link"].(string)
+	spareLink, _ := xd["spare_link"].(string)
+	clientLink, _ := xd["client_link"].(string)
+	if directLink == "" || spareLink == "" || directLink != clientLink {
+		t.Fatalf("expected direct + spare links with client_link=direct_link: direct=%q spare=%q client=%q", directLink, spareLink, clientLink)
+	}
+	du, err := url.Parse(directLink)
+	if err != nil {
+		t.Fatalf("parse direct link: %v", err)
+	}
+	dq := du.Query()
+	if du.Host != "203.0.113.10:9444" || dq.Get("type") != "xhttp" || dq.Get("path") != "/custom/xhttp" ||
+		dq.Get("mode") != "stream-up" || dq.Get("flow") != "" {
+		t.Fatalf("unexpected direct link: %s", directLink)
+	}
+	var directExtra map[string]any
+	if err := json.Unmarshal([]byte(dq.Get("extra")), &directExtra); err != nil {
+		t.Fatalf("direct link extra is not JSON: %v (%q)", err, dq.Get("extra"))
+	}
+	ds, ok := directExtra["downloadSettings"].(map[string]any)
+	if !ok {
+		t.Fatalf("direct link missing downloadSettings: %+v", directExtra)
+	}
+	if ds["address"] != "198.51.100.20" || ds["port"].(float64) != 10444 || ds["network"] != "xhttp" || ds["security"] != "reality" {
+		t.Fatalf("unexpected downloadSettings: %+v", ds)
+	}
+	drs := ds["realitySettings"].(map[string]any)
+	if drs["password"] != xdc["public_key"] || drs["shortId"] != xdc["short_id"] || drs["serverName"] != "www.cloudflare.com" {
+		t.Fatalf("unexpected download realitySettings: %+v", drs)
+	}
+	su, err := url.Parse(spareLink)
+	if err != nil {
+		t.Fatalf("parse spare link: %v", err)
+	}
+	sq := su.Query()
+	var spareExtra map[string]any
+	if err := json.Unmarshal([]byte(sq.Get("extra")), &spareExtra); err != nil {
+		t.Fatalf("spare link extra is not JSON: %v", err)
+	}
+	if su.Host != "203.0.113.10:9444" || sq.Get("type") != "xhttp" || sq.Get("flow") != "" {
+		t.Fatalf("unexpected spare link: %s", spareLink)
+	}
+	if _, hasDownload := spareExtra["downloadSettings"]; hasDownload {
+		t.Fatalf("spare link must not carry downloadSettings: %+v", spareExtra)
+	}
+
+	// Enabling Direct Download on an existing TCP+Vision tunnel via edit gives
+	// it XHTTP links; disabling it restores the plain TCP link.
+	resp = xrayUpdate(map[string]any{"direct_download": true})
+	expectStatus(t, "xray enable direct", resp, http.StatusOK)
+	xrDirect := resp.obj(t)["tunnel"].(map[string]any)
+	if xrDirect["direct_download"] != true || xrDirect["direct_link"] == nil ||
+		!strings.Contains(xrDirect["direct_link"].(string), "type=xhttp") ||
+		!strings.Contains(xrDirect["client_link"].(string), "@203.0.113.10:9443?") {
+		t.Fatalf("enabling direct did not produce XHTTP links: %+v", xrDirect)
+	}
+	resp = xrayUpdate(map[string]any{"direct_download": false})
+	expectStatus(t, "xray disable direct", resp, http.StatusOK)
+	xrPlain := resp.obj(t)["tunnel"].(map[string]any)
+	if xrPlain["direct_download"] == true || xrPlain["direct_link"] != nil ||
+		!strings.Contains(xrPlain["client_link"].(string), "type=tcp") {
+		t.Fatalf("disabling direct did not restore the TCP link: %+v", xrPlain)
+	}
+
+	// Direct download validation: bad flag, bad path, and target port clashes on
+	// the same foreign server (in both directions) are refused.
+	expectStatus(t, "xray direct bad flag", p.request(http.MethodPost, "/panel/api/tunnels", map[string]any{
+		"name": "Bad Direct", "node_id": nodeID, "engine": "xray", "public_port": 9445, "target_port": 10445, "auto_start": false,
+		"engine_config": map[string]any{"direct_download": "maybe"},
+	}), http.StatusBadRequest)
+	expectStatus(t, "xray direct bad path", p.request(http.MethodPost, "/panel/api/tunnels", map[string]any{
+		"name": "Bad Path", "node_id": nodeID, "engine": "xray", "public_port": 9445, "target_port": 10445, "auto_start": false,
+		"engine_config": map[string]any{"direct_download": true, "path": "bad path!"},
+	}), http.StatusBadRequest)
+	expectStatus(t, "xray direct target clash", p.request(http.MethodPost, "/panel/api/tunnels", map[string]any{
+		"name": "Clash Direct", "node_id": nodeID, "engine": "xray", "public_port": 9446, "target_port": 10444, "auto_start": false,
+		"engine_config": map[string]any{"direct_download": true},
+	}), http.StatusBadRequest)
+	expectStatus(t, "xray plain vs direct target clash", p.request(http.MethodPost, "/panel/api/tunnels", map[string]any{
+		"name": "Clash Plain", "node_id": nodeID, "engine": "xray", "public_port": 9447, "target_port": 10444, "auto_start": false,
+	}), http.StatusBadRequest)
+
 	// ---------- GRE link ----------
 	resp = p.request(http.MethodPost, "/panel/api/tunnels", map[string]any{
 		"name": "Local Web", "node_id": nodeID, "engine": "gre-link", "protocol": "tcp",
@@ -821,14 +920,14 @@ func TestPanelFullFlow(t *testing.T) {
 	resp = p.request(http.MethodGet, "/panel/api/tunnels", nil)
 	expectStatus(t, "list tunnels", resp, http.StatusOK)
 	tunList := resp.obj(t)["tunnels"].([]any)
-	if len(tunList) != 6 { // gre-frp, backhaul udp, backhaul tcp, custom frp, xray, gre-link
-		t.Fatalf("expected 6 tunnels, got %d", len(tunList))
+	if len(tunList) != 7 { // gre-frp, backhaul udp, backhaul tcp, custom frp, xray, xray direct, gre-link
+		t.Fatalf("expected 7 tunnels, got %d", len(tunList))
 	}
 	ids := map[string]bool{}
 	for _, raw := range tunList {
 		ids[raw.(map[string]any)["id"].(string)] = true
 	}
-	for _, id := range []string{frpID, bhUDPID, bhTCPID, customID, xrID, glID} {
+	for _, id := range []string{frpID, bhUDPID, bhTCPID, customID, xrID, xdID, glID} {
 		if !ids[id] {
 			t.Errorf("tunnel %s missing from list", id)
 		}
@@ -843,7 +942,7 @@ func TestPanelFullFlow(t *testing.T) {
 	resp = p.request(http.MethodGet, "/panel/api/overview", nil)
 	expectStatus(t, "overview after creates", resp, http.StatusOK)
 	counts = resp.obj(t)["counts"].(map[string]any)
-	if counts["nodes"].(float64) != 1 || counts["tunnels"].(float64) != 6 || counts["running_tunnels"].(float64) != 0 {
+	if counts["nodes"].(float64) != 1 || counts["tunnels"].(float64) != 7 || counts["running_tunnels"].(float64) != 0 {
 		t.Fatalf("unexpected counts: %+v", counts)
 	}
 
@@ -881,6 +980,12 @@ func TestPanelFullFlow(t *testing.T) {
 	xrAfterSettings := resp.obj(t)["tunnel"].(map[string]any)
 	if xrAfterSettings["hub_public_ip"] != "203.0.113.11" || !strings.Contains(xrAfterSettings["client_link"].(string), "@203.0.113.11:9443?") {
 		t.Fatalf("tunnel hub IP / client link not synced: %+v", xrAfterSettings)
+	}
+	resp = p.request(http.MethodGet, "/panel/api/tunnels/"+xdID, nil)
+	expectStatus(t, "get xray direct after settings", resp, http.StatusOK)
+	xdAfterSettings := resp.obj(t)["tunnel"].(map[string]any)
+	if dl, _ := xdAfterSettings["direct_link"].(string); !strings.Contains(dl, "@203.0.113.11:9444?") || !strings.Contains(dl, "198.51.100.20") {
+		t.Fatalf("direct link not synced after hub IP change: %s", dl)
 	}
 	resp = p.request(http.MethodGet, "/panel/api/settings", nil)
 	if got := resp.obj(t)["settings"].(map[string]any); got["public_ip"] != "203.0.113.11" || got["frps_binary"] != "/usr/local/bin/frps" {
@@ -945,7 +1050,7 @@ func TestPanelFullFlow(t *testing.T) {
 	resp = p.request(http.MethodPost, "/panel/api/backup/import", map[string]any{"password": "backup-pass-123", "data": backupData})
 	expectStatus(t, "import backup", resp, http.StatusOK)
 	imp := resp.obj(t)
-	if imp["ok"] != true || imp["nodes"].(float64) != 1 || imp["tunnels"].(float64) != 6 {
+	if imp["ok"] != true || imp["nodes"].(float64) != 1 || imp["tunnels"].(float64) != 7 {
 		t.Fatalf("unexpected import result: %+v", imp)
 	}
 	preRestore, _ := imp["pre_restore_backup"].(string)
@@ -959,7 +1064,7 @@ func TestPanelFullFlow(t *testing.T) {
 	if env, err := backup.ReadFile(prePath, "backup-pass-123"); err != nil || len(env.State.Nodes) != 2 {
 		t.Fatalf("pre-restore backup must contain the diverged state (2 nodes): %+v %v", env.State.Nodes, err)
 	}
-	if len(p.store.Nodes()) != 1 || len(p.store.Tunnels()) != 6 {
+	if len(p.store.Nodes()) != 1 || len(p.store.Tunnels()) != 7 {
 		t.Fatalf("state not restored: nodes=%d tunnels=%d", len(p.store.Nodes()), len(p.store.Tunnels()))
 	}
 	// Session survives the restore because the server keeps its signing secret.
@@ -967,7 +1072,7 @@ func TestPanelFullFlow(t *testing.T) {
 		t.Fatal("session cookie changed during restore")
 	}
 	expectStatus(t, "me after restore", p.request(http.MethodGet, "/panel/api/me", nil), http.StatusOK)
-	if got := p.store.Tunnels(); len(got) != 6 {
+	if got := p.store.Tunnels(); len(got) != 7 {
 		t.Fatalf("tunnel count after restore: %d", len(got))
 	}
 
@@ -995,7 +1100,7 @@ func TestPanelFullFlow(t *testing.T) {
 		t.Fatal("panel B session secret was replaced by the backup")
 	}
 	expectStatus(t, "me on B after import", other.request(http.MethodGet, "/panel/api/me", nil), http.StatusOK)
-	if len(other.store.Nodes()) != 1 || len(other.store.Tunnels()) != 6 {
+	if len(other.store.Nodes()) != 1 || len(other.store.Tunnels()) != 7 {
 		t.Fatalf("panel B did not receive backup state: nodes=%d tunnels=%d", len(other.store.Nodes()), len(other.store.Tunnels()))
 	}
 
@@ -1154,7 +1259,7 @@ func TestPanelFullFlow(t *testing.T) {
 		t.Fatalf("restart should bring the hub side up in dry-run: %+v", rr)
 	}
 	// Deleting an existing tunnel stops it and removes it.
-	for _, id := range []string{frpID, bhUDPID, bhTCPID, customID, xrID, glID} {
+	for _, id := range []string{frpID, bhUDPID, bhTCPID, customID, xrID, xdID, glID} {
 		resp = p.request(http.MethodDelete, "/panel/api/tunnels/"+id, nil)
 		expectStatus(t, "delete tunnel "+id, resp, http.StatusOK)
 		if resp.obj(t)["ok"] != true {

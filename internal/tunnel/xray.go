@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net"
 	"strconv"
+	"strings"
 	"time"
 
 	"speedvpntunell/internal/model"
@@ -33,7 +34,7 @@ func (e *XrayEngine) Info(env Env) EngineInfo {
 	return EngineInfo{
 		Name:        model.EngineXray,
 		Label:       "Xray / VLESS Reality",
-		Description: "ورودی VLESS Reality روی سرور خارج با رله TCP داخلی روی سرور ایران (ترافیک کاربر فقط از ایران وارد می‌شود)",
+		Description: "ورودی VLESS Reality روی سرور خارج با رله TCP داخلی روی سرور ایران؛ با گزینهٔ دانلود مستقیم، ترافیک دانلود مستقیم از سرور خارج می‌آید (XHTTP + REALITY)",
 		RequiresGRE: true,
 		Binary:      "xray (node)",
 		Protocols:   []string{"tcp"},
@@ -89,6 +90,13 @@ func (e *XrayEngine) Apply(ctx context.Context, env Env, in ApplyInput) (string,
 		if err := env.Procs.Start(ctx, key, env.logPath("xray-"+t.ID+".log"), bin, "run", "-config", path); err != nil {
 			return "", err
 		}
+		if DirectDownload(t) {
+			msg := "Xray VLESS XHTTP+Reality (Direct Download) started on 0.0.0.0:" + strconv.Itoa(t.TargetPort)
+			if note := openNodeDirectPort(ctx, env, t.TargetPort); note != "" {
+				msg += " (" + note + ")"
+			}
+			return msg, nil
+		}
 		return "Xray VLESS Reality started on " + net.JoinHostPort(in.NodeGreIP, strconv.Itoa(t.TargetPort)), nil
 	}
 	relayKey := procKey(env, t.ID, "xray-relay")
@@ -132,6 +140,9 @@ func (e *XrayEngine) Status(ctx context.Context, env Env, in ApplyInput) (Status
 			return st, nil
 		}
 		st.Active, st.State, st.Message = true, model.StatusRunning, "Xray running"
+		if DirectDownload(t) {
+			st.Message = "Xray running (XHTTP Direct Download on 0.0.0.0:" + strconv.Itoa(t.TargetPort) + ")"
+		}
 		return st, nil
 	}
 	relayKey := procKey(env, t.ID, "xray-relay")
@@ -151,8 +162,45 @@ func (e *XrayEngine) Status(ctx context.Context, env Env, in ApplyInput) (Status
 	} else {
 		st.State = model.StatusDegraded
 		st.Message = "Xray endpoint unreachable over GRE: " + err.Error()
+		return st, nil
+	}
+	if DirectDownload(t) {
+		if in.NodePublicIP == "" {
+			st.Message = "relay + GRE up; warning: foreign public IP is missing, Direct Download endpoint cannot be checked"
+			return st, nil
+		}
+		publicAddr := net.JoinHostPort(in.NodePublicIP, strconv.Itoa(t.TargetPort))
+		if _, err := dialLatency(publicAddr, 1800*time.Millisecond); err != nil {
+			st.Message = "relay + GRE up; warning: Direct Download endpoint " + publicAddr + " is unreachable from outside (open TCP " + strconv.Itoa(t.TargetPort) + " in the foreign firewall): " + err.Error()
+			return st, nil
+		}
+		st.Message = "relay + GRE up; Direct Download endpoint " + publicAddr + " reachable"
 	}
 	return st, nil
+}
+
+// openNodeDirectPort makes a best-effort attempt to allow the Direct Download
+// port through the foreign server's local firewall (ufw or firewalld). Cloud
+// provider firewalls still have to be opened by the operator manually.
+func openNodeDirectPort(ctx context.Context, env Env, port int) string {
+	if env.Runner == nil || env.DryRun {
+		return ""
+	}
+	portSpec := strconv.Itoa(port) + "/tcp"
+	if out, err := env.Runner.Run(ctx, 3*time.Second, "ufw", "status"); err == nil && strings.Contains(strings.ToLower(out), "status: active") {
+		if _, err := env.Runner.Run(ctx, 5*time.Second, "ufw", "allow", portSpec); err == nil {
+			return "ufw allowed " + portSpec
+		}
+		return "warning: ufw could not allow " + portSpec
+	}
+	if _, err := env.Runner.Run(ctx, 3*time.Second, "firewall-cmd", "--state"); err == nil {
+		if _, err := env.Runner.Run(ctx, 5*time.Second, "firewall-cmd", "--permanent", "--add-port="+portSpec); err == nil {
+			_, _ = env.Runner.Run(ctx, 5*time.Second, "firewall-cmd", "--reload")
+			return "firewalld allowed " + portSpec
+		}
+		return "warning: firewalld could not allow " + portSpec
+	}
+	return "no local ufw/firewalld; open TCP " + strconv.Itoa(port) + " in the foreign firewall"
 }
 
 func buildXrayServerConfig(t model.Tunnel, nodeGreIP string) ([]byte, error) {
@@ -169,34 +217,50 @@ func buildXrayServerConfig(t model.Tunnel, nodeGreIP string) ([]byte, error) {
 	if dest == "" {
 		dest = sni + ":443"
 	}
+	direct := DirectDownload(t)
 	client := map[string]any{"id": uuid}
-	if flow != "" {
-		client["flow"] = flow
+	stream := map[string]any{
+		"security": "reality",
+		"realitySettings": map[string]any{
+			"show":        false,
+			"dest":        dest,
+			"xver":        0,
+			"serverNames": []string{sni},
+			"privateKey":  priv,
+			"shortIds":    []string{sid},
+		},
+	}
+	listen := nodeGreIP
+	if direct {
+		// XHTTP + REALITY serves both legs (upload through the Iran tunnel and
+		// download straight from the foreign public IP) on the same inbound.
+		// The server config never carries downloadSettings; that belongs only
+		// in the client share link. Flow is not valid for XHTTP.
+		listen = "0.0.0.0"
+		stream["network"] = "xhttp"
+		stream["xhttpSettings"] = map[string]any{
+			"path": xrayXHTTPPath(t),
+			"mode": xrayXHTTPMode,
+		}
+	} else {
+		if flow != "" {
+			client["flow"] = flow
+		}
+		stream["network"] = "tcp"
 	}
 	doc := map[string]any{
 		"log": map[string]any{"loglevel": "warning"},
 		"inbounds": []any{
 			map[string]any{
 				"tag":      "vless-in",
-				"listen":   nodeGreIP,
+				"listen":   listen,
 				"port":     t.TargetPort,
 				"protocol": "vless",
 				"settings": map[string]any{
 					"clients":    []any{client},
 					"decryption": "none",
 				},
-				"streamSettings": map[string]any{
-					"network":  "tcp",
-					"security": "reality",
-					"realitySettings": map[string]any{
-						"show":        false,
-						"dest":        dest,
-						"xver":        0,
-						"serverNames": []string{sni},
-						"privateKey":  priv,
-						"shortIds":    []string{sid},
-					},
-				},
+				"streamSettings": stream,
 				"sniffing": map[string]any{
 					"enabled":      true,
 					"destOverride": []string{"http", "tls", "quic"},

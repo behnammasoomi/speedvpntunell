@@ -40,15 +40,24 @@
     var node = S.nodeOf(tunnel.node_id);
     var nodeName = tunnel.node_name || (node ? node.name : 'سرور خارج');
     var nodeIp = node ? node.public_ip : '؟';
+    var direct = !!(tunnel.engine === 'xray' && (tunnel.direct_download === true || (tunnel.engine_config && tunnel.engine_config.direct_download === true)));
     var dest;
     if (tunnel.engine === 'xray') {
-      dest = 'Xray VLESS روی پورت ' + tunnel.target_port + ' نود خارجی';
+      dest = direct
+        ? 'Xray VLESS XHTTP + REALITY روی پورت ' + tunnel.target_port + ' نود خارجی'
+        : 'Xray VLESS Reality روی پورت ' + tunnel.target_port + ' نود خارجی';
     } else {
       dest = (tunnel.target_host || '127.0.0.1') + ':' + tunnel.target_port;
     }
     var gre = (tunnel.gre_local_ip && tunnel.gre_remote_ip) ? tunnel.gre_local_ip + ' ⇄ ' + tunnel.gre_remote_ip : 'GRE خودکار';
+    var userNode = direct
+      ? flowNode('کاربران', 'آپلود از ایران • دانلود مستقیم از خارج', 'لینک اصلی: ' + nodeIp + ':' + tunnel.target_port, true)
+      : flowNode('کاربران', 'اتصال به سرور ایران', 'ورود آپلود • خروج دانلود', true);
+    var directNote = direct
+      ? '<div class="form-note mt-12">دانلود مستقیم فعال است: آپلود از ایران روی تونل GRE می‌رود و دانلود کاربر مستقیماً از IP عمومی سرور خارج (' + S.esc(nodeIp + ':' + tunnel.target_port) + ') می‌آید. پورت ' + S.esc(String(tunnel.target_port)) + '/TCP باید در فایروال محلی و ابری سرور خارج باز باشد؛ «لینک یدک» هر دو مسیر را از ایران می‌برد.</div>'
+      : '';
     return '<div class="flow">' +
-      flowNode('کاربران', 'اتصال به سرور ایران', 'ورود آپلود • خروج دانلود', true) +
+      userNode +
       '<div class="flow-arrow">⇄</div>' +
       flowNode('سرور ایران (ورودی)', hubIp + ':' + tunnel.public_port, 'پورت عمومی ' + tunnel.engine.toUpperCase()) +
       '<div class="flow-arrow">⇄</div>' +
@@ -58,7 +67,8 @@
       '<div class="flow-arrow">⇄</div>' +
       flowNode('مقصد نهایی', dest, 'سرویس خروجی روی سرور خارج') +
       '</div>' +
-      '<div class="row mt-12"><span class="tag">تونل نمایش‌داده‌شده: ' + S.esc(tunnel.name) + '</span>' + S.statusBadge(tunnel.status) + '</div>';
+      directNote +
+      '<div class="row mt-12"><span class="tag">تونل نمایش‌داده‌شده: ' + S.esc(tunnel.name) + '</span>' + (direct ? '<span class="tag">دانلود مستقیم</span>' : '') + S.statusBadge(tunnel.status) + '</div>';
   }
 
   function tunnelsTable(ov) {
@@ -67,7 +77,8 @@
       return '<div class="empty"><strong>هنوز تونلی ساخته نشده است</strong><p>پس از افزودن سرور خارجی، اولین تونل را بسازید تا ترافیک کاربران از طریق ایران به سرور خارج و اینترنت منتقل شود.</p><button type="button" class="btn btn-primary" data-goto="tunnels">ساخت تونل</button></div>';
     }
     var rows = list.slice(0, 6).map(function (t) {
-      return '<tr><td><b>' + S.esc(t.name) + '</b><div class="tag mt-8">' + S.esc(S.engineLabel(t.engine)) + '</div></td>' +
+      var direct = !!(t.engine === 'xray' && (t.direct_download === true || (t.engine_config && t.engine_config.direct_download === true)));
+      return '<tr><td><b>' + S.esc(t.name) + '</b><div class="tag mt-8">' + S.esc(S.engineLabel(t.engine)) + (direct ? ' · دانلود مستقیم' : '') + '</div></td>' +
         '<td>' + S.statusBadge(t.enabled ? t.status : 'stopped') + '</td>' +
         '<td class="mono">' + S.num(t.public_port + ' ⇄ ' + t.target_port) + '</td>' +
         '<td>' + S.esc(t.node_name || '—') + '</td>' +
@@ -179,11 +190,11 @@
       '<div class="traffic-kpi big"><span class="k">دانلود کاربران — بازگشت از سرور خارج به ایران (RX تونل)</span><b>' + S.num(S.fmtBytes(transitRx)) + '</b></div>' +
       '<div class="traffic-kpi big"><span class="k">آپلود کاربران — ارسال از ایران به سرور خارج (TX تونل)</span><b>' + S.num(S.fmtBytes(transitTx)) + '</b></div>' +
       '</div>' +
-      '<div class="traffic-note mt-12">آپلود کاربر از ایران به سرویس مقصد در سرور خارج می‌رود و دانلود کاربر از سرور خارج به ایران برمی‌گردد؛ به همین دلیل در حالت تونل، هر دو جهت از تونل و سرور ایران عبور می‌کنند. این اعداد فقط از تونل‌های فعال یا معیوب جمع می‌شوند و جدا از شمارندهٔ کارت شبکه هستند.</div>' +
+      '<div class="traffic-note mt-12">آپلود کاربر از ایران به سرویس مقصد در سرور خارج می‌رود و دانلود کاربر از سرور خارج به ایران برمی‌گردد؛ به همین دلیل در حالت عادی هر دو جهت از تونل و سرور ایران عبور می‌کنند. این اعداد فقط از تونل‌های فعال یا معیوب جمع می‌شوند و جدا از شمارندهٔ کارت شبکه هستند. در Xray با «دانلود مستقیم»، دانلود کاربران از تونل و ایران عبور نمی‌کند و مستقیم از سرور خارج می‌آید؛ بنابراین در RX تونل دیده نمی‌شود و در ترافیک کارت شبکهٔ سرور خارج لحاظ می‌شود.</div>' +
       '</div>' +
 
       '<div class="card mt-20">' +
-      '<div class="card-title"><h3>مسیر ترافیک</h3><span class="hint">آپلود: کاربر به ایران و سپس به سرور خارج • دانلود: از سرور خارج به ایران و سپس به کاربر</span></div>' +
+      '<div class="card-title"><h3>مسیر ترافیک</h3><span class="hint">آپلود: کاربر به ایران و سپس به سرور خارج • دانلود: از سرور خارج به ایران و سپس به کاربر (در دانلود مستقیم Xray: دانلود مستقیم از سرور خارج به کاربر)</span></div>' +
       flowHtml(ov) +
       '</div>' +
 

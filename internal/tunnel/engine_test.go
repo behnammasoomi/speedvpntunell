@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -320,6 +321,222 @@ func TestXrayServerConfigAndClientLink(t *testing.T) {
 	// Without a uuid no link can be built.
 	if got := XrayClientLink(baseTunnel(model.EngineXray), "203.0.113.10"); got != "" {
 		t.Errorf("expected empty link without uuid, got %s", got)
+	}
+}
+
+func TestXrayDirectDownloadConfigAndLinks(t *testing.T) {
+	tun := baseTunnel(model.EngineXray)
+	tun.Name = "Direct Xray"
+	tun.EngineConfig = map[string]any{"direct_download": true}
+	EnsureEngineDefaults(&tun)
+	if !DirectDownload(tun) {
+		t.Fatal("DirectDownload should be enabled")
+	}
+	path := str(tun.EngineConfig["path"])
+	if !strings.HasPrefix(path, "/") || len(path) < 8 {
+		t.Fatalf("expected generated XHTTP path, got %q", path)
+	}
+
+	// Server config: XHTTP + REALITY on 0.0.0.0, no flow, no downloadSettings.
+	raw, err := buildXrayServerConfig(tun, "10.210.0.2")
+	if err != nil {
+		t.Fatalf("buildXrayServerConfig: %v", err)
+	}
+	text := string(raw)
+	if strings.Contains(text, "downloadSettings") {
+		t.Fatalf("server config must not contain downloadSettings:\n%s", text)
+	}
+	if strings.Contains(text, `"flow"`) {
+		t.Fatalf("direct download server config must not contain flow:\n%s", text)
+	}
+	var doc map[string]any
+	if err := json.Unmarshal(raw, &doc); err != nil {
+		t.Fatalf("generated Xray config is not valid JSON: %v\n%s", err, raw)
+	}
+	in := doc["inbounds"].([]any)[0].(map[string]any)
+	if in["listen"] != "0.0.0.0" || in["port"].(float64) != 10443 || in["protocol"] != "vless" {
+		t.Fatalf("unexpected direct inbound: %+v", in)
+	}
+	stream := in["streamSettings"].(map[string]any)
+	if stream["network"] != "xhttp" || stream["security"] != "reality" {
+		t.Fatalf("unexpected direct stream settings: %+v", stream)
+	}
+	if _, ok := stream["realitySettings"]; !ok {
+		t.Fatalf("realitySettings missing: %+v", stream)
+	}
+	xhttp := stream["xhttpSettings"].(map[string]any)
+	if xhttp["path"] != path || xhttp["mode"] != "stream-up" {
+		t.Fatalf("unexpected xhttpSettings: %+v", xhttp)
+	}
+	if _, ok := stream["xhttpSettings"].(map[string]any)["downloadSettings"]; ok {
+		t.Fatal("downloadSettings belongs in the client link only")
+	}
+
+	// Direct link: through Iran for upload, foreign public endpoint in extra.
+	direct := XrayDirectClientLink(tun, "203.0.113.10", "198.51.100.20")
+	if direct == "" {
+		t.Fatal("direct link is empty")
+	}
+	if strings.Contains(direct, "flow=") {
+		t.Fatalf("direct link must not contain flow: %s", direct)
+	}
+	u, err := url.Parse(direct)
+	if err != nil {
+		t.Fatalf("parse direct link: %v", err)
+	}
+	if u.Scheme != "vless" || u.User.Username() != str(tun.EngineConfig["uuid"]) || u.Host != "203.0.113.10:9443" {
+		t.Fatalf("unexpected direct link target: %s", direct)
+	}
+	q := u.Query()
+	if q.Get("type") != "xhttp" || q.Get("path") != path || q.Get("mode") != "stream-up" || q.Get("flow") != "" {
+		t.Fatalf("unexpected direct link query: %v", q)
+	}
+	var extra map[string]any
+	if err := json.Unmarshal([]byte(q.Get("extra")), &extra); err != nil {
+		t.Fatalf("direct link extra is not JSON: %v (%q)", err, q.Get("extra"))
+	}
+	if extra["mode"] != "stream-up" {
+		t.Fatalf("unexpected extra mode: %+v", extra)
+	}
+	ds, ok := extra["downloadSettings"].(map[string]any)
+	if !ok {
+		t.Fatalf("downloadSettings missing from extra: %+v", extra)
+	}
+	if ds["address"] != "198.51.100.20" || ds["port"].(float64) != 10443 || ds["network"] != "xhttp" || ds["security"] != "reality" {
+		t.Fatalf("unexpected downloadSettings: %+v", ds)
+	}
+	rs := ds["realitySettings"].(map[string]any)
+	if rs["serverName"] != "www.cloudflare.com" || rs["password"] != str(tun.EngineConfig["public_key"]) ||
+		rs["shortId"] != str(tun.EngineConfig["short_id"]) || rs["fingerprint"] != "chrome" {
+		t.Fatalf("unexpected download realitySettings: %+v", rs)
+	}
+	dhs := ds["xhttpSettings"].(map[string]any)
+	if dhs["path"] != path || dhs["mode"] != "stream-up" {
+		t.Fatalf("unexpected download xhttpSettings: %+v", dhs)
+	}
+	if q.Get("pbk") != str(tun.EngineConfig["public_key"]) || q.Get("sid") != str(tun.EngineConfig["short_id"]) ||
+		q.Get("security") != "reality" || q.Get("sni") != "www.cloudflare.com" {
+		t.Fatalf("unexpected direct link security params: %v", q)
+	}
+
+	// Spare link: same XHTTP transport but fully through Iran, no downloadSettings.
+	spare := XrayClientLink(tun, "203.0.113.10")
+	su, err := url.Parse(spare)
+	if err != nil {
+		t.Fatalf("parse spare link: %v", err)
+	}
+	sq := su.Query()
+	if su.Host != "203.0.113.10:9443" || sq.Get("type") != "xhttp" || sq.Get("path") != path || sq.Get("mode") != "stream-up" || sq.Get("flow") != "" {
+		t.Fatalf("unexpected spare link: %s", spare)
+	}
+	var spareExtra map[string]any
+	if err := json.Unmarshal([]byte(sq.Get("extra")), &spareExtra); err != nil {
+		t.Fatalf("spare link extra is not JSON: %v", err)
+	}
+	if _, ok := spareExtra["downloadSettings"]; ok {
+		t.Fatalf("spare link must not carry downloadSettings: %+v", spareExtra)
+	}
+
+	// Missing foreign public IP or non-direct tunnels produce no direct link.
+	if got := XrayDirectClientLink(tun, "203.0.113.10", ""); got != "" {
+		t.Fatalf("expected empty direct link without foreign IP, got %s", got)
+	}
+	plain := baseTunnel(model.EngineXray)
+	EnsureEngineDefaults(&plain)
+	if got := XrayDirectClientLink(plain, "203.0.113.10", "198.51.100.20"); got != "" {
+		t.Fatalf("non-direct tunnel must not produce a direct link: %s", got)
+	}
+	if got := XrayClientLink(plain, "203.0.113.10"); !strings.Contains(got, "type=tcp") || !strings.Contains(got, "flow=xtls-rprx-vision") {
+		t.Fatalf("non-direct link changed: %s", got)
+	}
+
+	// An explicit XHTTP path is kept, normalized with a leading slash.
+	custom := tun
+	customCfg := map[string]any{}
+	for k, v := range tun.EngineConfig {
+		customCfg[k] = v
+	}
+	customCfg["path"] = "my/custom-path"
+	custom.EngineConfig = customCfg
+	EnsureEngineDefaults(&custom)
+	if got := str(custom.EngineConfig["path"]); got != "/my/custom-path" {
+		t.Fatalf("explicit path not normalized: %q", got)
+	}
+	if raw, err := buildXrayServerConfig(custom, "10.210.0.2"); err != nil || !strings.Contains(string(raw), `"/my/custom-path"`) {
+		t.Fatalf("custom path missing from server config: %v\n%s", err, raw)
+	}
+}
+
+type recordingRunner struct {
+	cmds      [][]string
+	ufwActive bool
+	firewalld bool
+	failAllow bool
+}
+
+func (r *recordingRunner) Run(ctx context.Context, timeout time.Duration, name string, args ...string) (string, error) {
+	r.cmds = append(r.cmds, append([]string{name}, args...))
+	switch name {
+	case "ufw":
+		if len(args) > 0 && args[0] == "status" {
+			if r.ufwActive {
+				return "Status: active", nil
+			}
+			return "Status: inactive", nil
+		}
+		if r.failAllow {
+			return "", errors.New("permission denied")
+		}
+		return "", nil
+	case "firewall-cmd":
+		if !r.firewalld {
+			return "", errors.New("FirewallD is not running")
+		}
+		return "running", nil
+	}
+	return "", errors.New("unexpected command")
+}
+
+func (r *recordingRunner) LookPath(string) (string, error) { return "", errors.New("not found") }
+func (r *recordingRunner) DryRun() bool                    { return false }
+
+func TestOpenNodeDirectPort(t *testing.T) {
+	hasCmd := func(r *recordingRunner, want ...string) bool {
+		for _, got := range r.cmds {
+			if strings.Join(got, " ") == strings.Join(want, " ") {
+				return true
+			}
+		}
+		return false
+	}
+
+	rr := &recordingRunner{ufwActive: true}
+	if note := openNodeDirectPort(context.Background(), Env{Runner: rr}, 10443); note != "ufw allowed 10443/tcp" {
+		t.Fatalf("unexpected ufw note: %q", note)
+	}
+	if !hasCmd(rr, "ufw", "status") || !hasCmd(rr, "ufw", "allow", "10443/tcp") {
+		t.Fatalf("ufw commands not issued: %v", rr.cmds)
+	}
+
+	rr = &recordingRunner{firewalld: true}
+	if note := openNodeDirectPort(context.Background(), Env{Runner: rr}, 10444); note != "firewalld allowed 10444/tcp" {
+		t.Fatalf("unexpected firewalld note: %q", note)
+	}
+	if !hasCmd(rr, "firewall-cmd", "--permanent", "--add-port=10444/tcp") || !hasCmd(rr, "firewall-cmd", "--reload") {
+		t.Fatalf("firewalld commands not issued: %v", rr.cmds)
+	}
+
+	rr = &recordingRunner{}
+	if note := openNodeDirectPort(context.Background(), Env{Runner: rr}, 10445); !strings.Contains(note, "open TCP 10445") {
+		t.Fatalf("expected manual-open note, got %q", note)
+	}
+
+	rr = &recordingRunner{firewalld: true}
+	if note := openNodeDirectPort(context.Background(), Env{Runner: rr, DryRun: true}, 10443); note != "" {
+		t.Fatalf("dry-run must not touch the firewall, got %q", note)
+	}
+	if len(rr.cmds) != 0 {
+		t.Fatalf("dry-run ran commands: %v", rr.cmds)
 	}
 }
 

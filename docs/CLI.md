@@ -154,7 +154,7 @@ sudo speedvpntunell show-panel-url --data-dir /etc/speedvpntunell
 | `DELETE` | `/api/nodes/{id}` | `{ok}`؛ اگر تونلی به نود وابسته باشد `409` |
 | `POST` | `/api/nodes/{id}/check` | بررسی سلامت عامل → `200 {online, node}` (خطای اتصال در `node.last_error` ثبت می‌شود) |
 | `GET` | `/api/nodes/{id}/bundle` | `{bundle}` شامل `{command, local_command, config, steps, agent_url, agent_token, hub_url, hub_public_ip, install_url}` |
-| `GET` | `/api/tunnels` | `{tunnels}` (هر آیتم شامل `node_name` و برای Xray شامل `client_link`) |
+| `GET` | `/api/tunnels` | `{tunnels}` (هر آیتم شامل `node_name` و برای Xray شامل `client_link`؛ در حالت دانلود مستقیم علاوه بر آن `direct_link` و `spare_link`) |
 | `POST` | `/api/tunnels` | بدنهٔ `tunnelInput` → `201 {tunnel, apply}`؛ `apply` در صورت `auto_start` یا `null` |
 | `GET` | `/api/tunnels/{id}` | `{tunnel}` |
 | `PUT` | `/api/tunnels/{id}` | `{tunnel, apply, warnings}`؛ در صورت تغییر و فعال بودن تونل، دوباره اعمال می‌شود |
@@ -200,7 +200,7 @@ sudo speedvpntunell show-panel-url --data-dir /etc/speedvpntunell
 - `engine`: یکی از `gre-frp`، `backhaul`، `xray`، `gre-link`.
 - `control_port: 0` یا خالی ⇒ تخصیص خودکار از `7100` (برای `gre-frp`/`backhaul`).
 - `gre_local_ip`/`gre_remote_ip` خالی ⇒ تخصیص خودکار `/30` از `10.210.x.y`.
-- `engine_config` برای Xray: `{server_name?, flow?}` (مقدار `flow: "none"` یعنی بدون flow)؛ برای Backhaul: `{transport?}`. سایر کلیدها نادیده گرفته می‌شوند و کلیدهای حساس Xray فقط توسط سرور تولید/حفظ می‌شوند.
+- `engine_config` برای Xray: `{server_name?, flow?, direct_download?, path?}` (مقدار `flow: "none"` یعنی بدون flow؛ در حالت `direct_download: true` ترنسپورت XHTTP + REALITY می‌شود و `flow` در کانفیگ/لینک نوشته نمی‌شود؛ `path` اختیاری است و در صورت خالی بودن خودکار ساخته می‌شود)؛ برای Backhaul: `{transport?}`. سایر کلیدها نادیده گرفته می‌شوند و کلیدهای حساس Xray فقط توسط سرور تولید/حفظ می‌شوند.
 
 ### پاسخ `apply`
 

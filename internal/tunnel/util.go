@@ -2,9 +2,11 @@ package tunnel
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net"
+	"net/url"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -16,7 +18,46 @@ import (
 	"speedvpntunell/internal/randutil"
 )
 
+const (
+	xrayXHTTPMode        = "stream-up"
+	xrayDefaultXHTTPPath = "/xhttp"
+)
+
 var safePathRe = regexp.MustCompile(`^[A-Za-z0-9_-]{1,80}$`)
+
+// DirectDownload reports whether an Xray tunnel uses XHTTP + REALITY with a
+// separate direct download leg from the foreign server's public address.
+func DirectDownload(t model.Tunnel) bool {
+	return t.Engine == model.EngineXray && truthy(t.EngineConfig["direct_download"])
+}
+
+func truthy(v any) bool {
+	switch x := v.(type) {
+	case bool:
+		return x
+	case string:
+		switch strings.ToLower(strings.TrimSpace(x)) {
+		case "1", "true", "yes", "on":
+			return true
+		}
+	case float64:
+		return x != 0
+	case int:
+		return x != 0
+	}
+	return false
+}
+
+func xrayXHTTPPath(t model.Tunnel) string {
+	p := strings.TrimSpace(str(t.EngineConfig["path"]))
+	if p == "" {
+		return xrayDefaultXHTTPPath
+	}
+	if !strings.HasPrefix(p, "/") {
+		p = "/" + p
+	}
+	return p
+}
 
 func safeFileID(id string) (string, error) {
 	if !safePathRe.MatchString(id) {
@@ -134,6 +175,15 @@ func EnsureEngineDefaults(t *model.Tunnel) {
 		if str(t.EngineConfig["dest"]) == "" {
 			t.EngineConfig["dest"] = str(t.EngineConfig["server_name"]) + ":443"
 		}
+		if DirectDownload(*t) {
+			p := strings.TrimSpace(str(t.EngineConfig["path"]))
+			if p == "" {
+				p = "/" + randutil.Hex(6)
+			} else if !strings.HasPrefix(p, "/") {
+				p = "/" + p
+			}
+			t.EngineConfig["path"] = p
+		}
 	}
 }
 
@@ -147,34 +197,103 @@ func str(v any) string {
 	return fmt.Sprint(v)
 }
 
-// XrayClientLink builds a vless:// share URI for an Xray Reality tunnel.
-func XrayClientLink(t model.Tunnel, hubPublicIP string) string {
+func xrayHubEndpoint(t model.Tunnel, hubPublicIP string) (string, int) {
+	host := strings.TrimSpace(hubPublicIP)
+	if host == "" {
+		host = strings.TrimSpace(t.HubPublicIP)
+	}
+	port := t.PublicPort
+	if port == 0 {
+		port = t.TargetPort
+	}
+	return host, port
+}
+
+func xrayShareLink(t model.Tunnel, host string, port int, includeDownload bool, nodePublicIP string) string {
 	cfg := t.EngineConfig
 	uuid := str(cfg["uuid"])
-	if uuid == "" {
+	host = strings.TrimSpace(host)
+	if uuid == "" || host == "" || port < 1 || port > 65535 {
 		return ""
 	}
 	pbk := str(cfg["public_key"])
 	sid := str(cfg["short_id"])
 	sni := str(cfg["server_name"])
-	flow := str(cfg["flow"])
-	port := t.PublicPort
-	if port == 0 {
-		port = t.TargetPort
-	}
-	host := hubPublicIP
-	if host == "" {
-		host = t.HubPublicIP
-	}
-	q := "encryption=none&security=reality&sni=" + sni + "&fp=chrome&pbk=" + pbk + "&sid=" + sid + "&type=tcp"
-	if flow != "" {
-		q += "&flow=" + flow
+	q := url.Values{}
+	q.Set("encryption", "none")
+	q.Set("security", "reality")
+	q.Set("sni", sni)
+	q.Set("fp", "chrome")
+	q.Set("pbk", pbk)
+	q.Set("sid", sid)
+	if DirectDownload(t) {
+		path := xrayXHTTPPath(t)
+		q.Set("type", "xhttp")
+		q.Set("path", path)
+		q.Set("mode", xrayXHTTPMode)
+		extra := map[string]any{"mode": xrayXHTTPMode}
+		if includeDownload {
+			addr := strings.TrimSpace(nodePublicIP)
+			if addr == "" {
+				return ""
+			}
+			downloadPort := t.TargetPort
+			if downloadPort == 0 {
+				downloadPort = 10443
+			}
+			extra["downloadSettings"] = map[string]any{
+				"address":  addr,
+				"port":     downloadPort,
+				"network":  "xhttp",
+				"security": "reality",
+				"realitySettings": map[string]any{
+					"serverName":  sni,
+					"fingerprint": "chrome",
+					"password":    pbk,
+					"shortId":     sid,
+					"spiderX":     "/",
+				},
+				"xhttpSettings": map[string]any{
+					"path": path,
+					"mode": xrayXHTTPMode,
+				},
+			}
+		}
+		if b, err := json.Marshal(extra); err == nil {
+			q.Set("extra", string(b))
+		}
+	} else {
+		q.Set("type", "tcp")
+		if flow := str(cfg["flow"]); flow != "" {
+			q.Set("flow", flow)
+		}
 	}
 	name := strings.ReplaceAll(strings.TrimSpace(t.Name), "#", "")
 	if name == "" {
 		name = t.ID
 	}
-	return "vless://" + uuid + "@" + net.JoinHostPort(host, strconv.Itoa(port)) + "?" + q + "#" + name
+	return "vless://" + uuid + "@" + net.JoinHostPort(host, strconv.Itoa(port)) + "?" + q.Encode() + "#" + name
+}
+
+// XrayClientLink builds the through-Iran share URI for an Xray Reality tunnel.
+// For Direct Download tunnels this is the spare link that sends both legs over
+// the Iran tunnel (XHTTP + REALITY without downloadSettings).
+func XrayClientLink(t model.Tunnel, hubPublicIP string) string {
+	host, port := xrayHubEndpoint(t, hubPublicIP)
+	return xrayShareLink(t, host, port, false, "")
+}
+
+// XrayDirectClientLink builds the Direct Download share URI: the upload leg
+// goes through the Iran tunnel and the download leg goes straight to the
+// foreign server's public address (XHTTP downloadSettings). It returns an
+// empty string unless the tunnel is an Xray Direct Download tunnel and the
+// foreign public IP is set.
+func XrayDirectClientLink(t model.Tunnel, hubPublicIP, nodePublicIP string) string {
+	if !DirectDownload(t) {
+		return ""
+	}
+	host, port := xrayHubEndpoint(t, hubPublicIP)
+	return xrayShareLink(t, host, port, true, nodePublicIP)
 }
 
 // QuickTCPProbe checks whether a TCP endpoint accepts connections.

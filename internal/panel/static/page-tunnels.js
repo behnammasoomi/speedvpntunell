@@ -8,7 +8,7 @@
   var ENGINE_HINTS = {
     'gre-frp': 'GRE بین دو سرور + FRP (frps روی ایران، frpc روی خارج). پورت عمومی ایران به سرویس مقصد روی سرور خارج متصل می‌شود. مناسب اکثر سرویس‌های TCP/UDP.',
     'backhaul': 'GRE + Backhaul (سرور روی ایران، کلاینت روی خارج). ترنسپورت‌های tcp، tcpmux، udp، ws، wss، wsmux و wssmux پشتیبانی می‌شوند.',
-    'xray': 'Xray VLESS + Reality روی سرور خارج و رله TCP داخلی روی سرور ایران. لینک vless:// برای اتصال کلاینت‌ها ساخته می‌شود.',
+    'xray': 'Xray VLESS + Reality روی سرور خارج و رله TCP داخلی روی سرور ایران. با گزینهٔ دانلود مستقیم، ترنسپورت XHTTP + Reality می‌شود و دانلود کاربر مستقیم از IP عمومی سرور خارج می‌آید.',
     'gre-link': 'GRE خالص + رله TCP داخلی پنل روی ایران؛ بدون نیاز به باینری اضافه. سرویس مقصد باید روی سرور خارج (یا آدرس GRE آن) در دسترس باشد.'
   };
   var TRANSPORTS = ['tcp', 'tcpmux', 'udp', 'ws', 'wss', 'wsmux', 'wssmux'];
@@ -28,16 +28,29 @@
     return '<div class="route-part"><span class="k">' + S.esc(k) + '</span><span class="v">' + S.esc(v) + '</span></div>';
   }
 
+  function isDirect(t) {
+    return !!(t && t.engine === 'xray' && (t.direct_download === true || (t.engine_config && t.engine_config.direct_download === true)));
+  }
+
+  function linkRow(label, link) {
+    return '<div class="tunnel-link"><span class="small nowrap">' + S.esc(label) + '</span>' +
+      '<code title="' + S.esc(link) + '">' + S.esc(link) + '</code>' +
+      '<button type="button" class="copy-btn" data-copy="' + S.esc(link) + '">کپی</button></div>';
+  }
+
   function tunnelCard(t) {
     var engine = t.engine;
     var node = S.nodeOf(t.node_id);
     var nodeName = t.node_name || (node ? node.name : '—');
-    var nodeIp = node ? node.public_ip : '';
+    var nodeIp = node ? node.public_ip : (t.node_public_ip || '');
     var xray = engine === 'xray';
-    var targetLabel = xray ? 'پورت VLESS روی خارج' : 'مقصد';
-    var targetVal = xray ? String(t.target_port || 10443) : ((t.target_host || (engine === 'gre-frp' ? '127.0.0.1' : 'IP GRE خارجی')) + ':' + (t.target_port || ''));
+    var direct = isDirect(t);
+    var directPort = t.target_port || 10443;
+    var targetLabel = xray ? (direct ? 'پورت XHTTP روی خارج' : 'پورت VLESS روی خارج') : 'مقصد';
+    var targetVal = xray ? String(directPort) : ((t.target_host || (engine === 'gre-frp' ? '127.0.0.1' : 'IP GRE خارجی')) + ':' + (t.target_port || ''));
     var engineText = S.engineLabel(engine);
     if (engine === 'backhaul' && t.engine_config && t.engine_config.transport) engineText += ' · ' + t.engine_config.transport;
+    if (direct) engineText += ' · XHTTP + REALITY';
 
     var route = '<div class="tunnel-route">' +
       routePart('ورودی کاربران (ایران)', hubIP(t) + ':' + t.public_port) +
@@ -48,6 +61,9 @@
       '<span class="route-sep">' + S.num('⇄') + '</span>' +
       routePart(targetLabel, targetVal) +
       '</div>';
+    var directNote = direct
+      ? '<div class="form-note mt-8">دانلود مستقیم فعال است: آپلود از ایران (' + S.esc(hubIP(t) + ':' + t.public_port) + ') و دانلود مستقیم از سرور خارج (' + S.esc((nodeIp || 'IP خارج') + ':' + directPort) + ') با XHTTP + REALITY انجام می‌شود. پورت ' + S.esc(String(directPort)) + '/TCP باید در فایروال محلی و ابری سرور خارج باز باشد؛ کاربر آدرس سرور خارج را می‌بیند و برای شبکه‌هایی که آن را می‌بندند از لینک یدک استفاده کنید.</div>'
+      : '';
 
     var greTxt = (t.gre_local_ip || t.gre_remote_ip) ? S.num(t.gre_local_ip + ' ⇄ ' + t.gre_remote_ip) : '—';
     var meta = '<div class="tunnel-meta">' +
@@ -61,11 +77,18 @@
       '</div>';
 
     var tunnelTraffic = (t.rx_bytes || t.tx_bytes)
-      ? '<div class="traffic-strip">' +
-        '<span>ترافیک عبوری تونل (GRE سمت ایران، بدون سربار تونل):</span>' +
-        '<span>دانلود کاربران — بازگشت از سرور خارج به ایران (RX): <b>' + S.num(S.fmtBytes(t.rx_bytes)) + '</b></span>' +
-        '<span>آپلود کاربران — ارسال از ایران به سرور خارج (TX): <b>' + S.num(S.fmtBytes(t.tx_bytes)) + '</b></span>' +
-        '</div>'
+      ? (direct
+        ? '<div class="traffic-strip">' +
+          '<span>ترافیک عبوری از تونل GRE سمت ایران (در دانلود مستقیم فقط آپلود و کنترل از تونل می‌گذرد):</span>' +
+          '<span>آپلود کاربران — ارسال از ایران به سرور خارج (TX): <b>' + S.num(S.fmtBytes(t.tx_bytes)) + '</b></span>' +
+          '<span>بازگشت کنترل/داده از سرور خارج به ایران (RX): <b>' + S.num(S.fmtBytes(t.rx_bytes)) + '</b></span>' +
+          '<span class="faint">دانلود کاربران از این تونل عبور نمی‌کند و مستقیم از سرور خارج می‌آید.</span>' +
+          '</div>'
+        : '<div class="traffic-strip">' +
+          '<span>ترافیک عبوری تونل (GRE سمت ایران، بدون سربار تونل):</span>' +
+          '<span>دانلود کاربران — بازگشت از سرور خارج به ایران (RX): <b>' + S.num(S.fmtBytes(t.rx_bytes)) + '</b></span>' +
+          '<span>آپلود کاربران — ارسال از ایران به سرور خارج (TX): <b>' + S.num(S.fmtBytes(t.tx_bytes)) + '</b></span>' +
+          '</div>')
       : '';
 
     var nodeMetrics = (node && node.metrics) || {};
@@ -77,7 +100,7 @@
         (nodeHasMetrics
           ? '<span>دریافت (RX): <b>' + S.num(S.fmtBytes(nodeMetrics.rx_bytes)) + '</b> <small class="faint">' + S.num('↓ ' + S.fmtRate(nodeMetrics.rx_rate)) + '</small></span>' +
             '<span>ارسال (TX): <b>' + S.num(S.fmtBytes(nodeMetrics.tx_bytes)) + '</b> <small class="faint">' + S.num('↑ ' + S.fmtRate(nodeMetrics.tx_rate)) + '</small></span>' +
-            '<span class="faint">شامل ترافیک تونل و اینترنت • ' + (node.online ? 'از زمان روشن شدن سرور' : 'آخرین مقدار — سرور آفلاین') + '</span>'
+            '<span class="faint">' + (direct ? 'شامل آپلود تونل، دانلود مستقیم کاربران و اینترنت • ' : 'شامل ترافیک تونل و اینترنت • ') + (node.online ? 'از زمان روشن شدن سرور' : 'آخرین مقدار — سرور آفلاین') + '</span>'
           : '<span class="faint">' + (node.online ? 'در انتظار گزارش ترافیک از عامل' : 'سرور خارج آفلاین است') + '</span>') +
         '</div>';
     }
@@ -85,13 +108,18 @@
     var flags = '';
     if (!t.enabled) flags += '<span class="badge idle">غیرفعال</span>';
     flags += '<span class="tag">' + S.esc(String(t.protocol || 'tcp').toUpperCase()) + '</span>';
+    if (direct) flags += '<span class="tag">دانلود مستقیم</span>';
     if (t.auto_restart) flags += '<span class="tag">بازیابی خودکار</span>';
 
     var clientLink = '';
-    if (t.client_link) {
-      clientLink = '<div class="tunnel-link"><span class="small nowrap">لینک اتصال کلاینت (VLESS):</span>' +
-        '<code title="' + S.esc(t.client_link) + '">' + S.esc(t.client_link) + '</code>' +
-        '<button type="button" class="copy-btn" data-copy="' + S.esc(t.client_link) + '">کپی</button></div>';
+    if (t.direct_link || t.spare_link) {
+      if (t.direct_link) clientLink += linkRow('لینک اصلی — دانلود مستقیم (VLESS XHTTP):', t.direct_link);
+      if (t.spare_link) clientLink += linkRow('لینک یدک — عبور کامل از ایران (VLESS XHTTP):', t.spare_link);
+      if (direct && !t.direct_link) {
+        clientLink += '<div class="form-note mt-8">آی‌پی عمومی سرور خارج ثبت نشده است؛ فقط لینک یدک (عبور از ایران) ساخته شده است. در بخش «سرورهای خارجی» آی‌پی عمومی را وارد کنید.</div>';
+      }
+    } else if (t.client_link) {
+      clientLink = linkRow('لینک اتصال کلاینت (VLESS):', t.client_link);
     }
 
     var actions = '';
@@ -114,6 +142,7 @@
       '<div class="node-actions">' + actions + '</div>' +
       '</div>' +
       route +
+      directNote +
       meta +
       tunnelTraffic +
       nodeTraffic +
@@ -163,6 +192,9 @@
       '<label class="field" id="tf-row-transport"><span>ترنسپورت Backhaul</span><select name="transport">' + selectOptions(transports, ec.transport || 'tcp') + '</select><small class="hint">برای ترنسپورت udp باید پروتکل تونل هم udp باشد.</small></label>' +
       '<label class="field" id="tf-row-sni"><span>دامنه SNI (برای Reality)</span><input type="text" name="server_name" class="ltr" value="' + S.esc(ec.server_name || 'www.cloudflare.com') + '" placeholder="www.cloudflare.com"><small class="hint">دامنه‌ای که Reality خود را شبیه آن نشان می‌دهد؛ باید TLS 1.3 و HTTP/2 داشته باشد.</small></label>' +
       '<label class="field" id="tf-row-flow"><span>Flow (برای Reality)</span><select name="flow">' + selectOptions(flows, (ec.flow === '' ? 'none' : (ec.flow || 'xtls-rprx-vision'))) + '</select></label>' +
+      '<div class="field full" id="tf-row-direct"><span>دانلود مستقیم (Direct Download)</span>' +
+      '<label class="check"><input type="checkbox" name="direct_download"' + (isDirect(t) ? ' checked' : '') + '> فعال‌سازی دانلود مستقیم با XHTTP + REALITY</label>' +
+      '<small class="hint">آپلود از ایران می‌رود و دانلود مستقیم از IP عمومی سرور خارج روی پورت Xray می‌آید. پورت Xray روی سرور خارج باید در فایروال باز باشد؛ کاربر آدرس سرور خارج را می‌بیند و یک لینک یدک از ایران هم ساخته می‌شود.</small></div>' +
       '</div>' +
       '<details class="acc mt-12" id="tf-advanced"' + (isEdit ? '' : '') + '><summary>تنظیمات پیشرفته GRE و کلید تونل</summary><div class="acc-body">' +
       '<div class="form-grid">' +
@@ -205,6 +237,8 @@
         var transportSel = form.querySelector('select[name="transport"]');
         var targetHost = form.querySelector('input[name="target_host"]');
         var targetPort = form.querySelector('input[name="target_port"]');
+        var directChk = form.querySelector('input[name="direct_download"]');
+        var flowSel = form.querySelector('select[name="flow"]');
         var lastEngine = engineSel.value;
 
         function allowedProtocols(engine) {
@@ -226,6 +260,24 @@
           };
         }
 
+        function syncDirect() {
+          var engine = engineSel.value;
+          var direct = !!(directChk && directChk.checked);
+          var flowRow = form.querySelector('#tf-row-flow');
+          if (flowRow) flowRow.style.display = (engine === 'xray' && !direct) ? '' : 'none';
+          if (flowSel) flowSel.disabled = (engine === 'xray' && direct);
+          if (engine !== 'xray') return;
+          var lbl = form.querySelector('#tf-lbl-targetport');
+          var hintPort = form.querySelector('#tf-hint-targetport');
+          if (direct) {
+            lbl.textContent = 'پورت XHTTP روی سرور خارج (دانلود مستقیم) *';
+            hintPort.textContent = 'Xray روی 0.0.0.0 این پورت گوش می‌دهد؛ هم برای رله ایران و هم برای دانلود مستقیم استفاده می‌شود و باید در فایروال محلی و ابری سرور خارج باز باشد (پیش‌فرض 10443).';
+          } else {
+            lbl.textContent = 'پورت ورودی VLESS روی سرور خارج *';
+            hintPort.textContent = 'Xray روی این پورت و فقط روی آی‌پی GRE سرور خارج گوش می‌دهد (پیش‌فرض 10443).';
+          }
+        }
+
         function syncEngine(resetDefaults) {
           var engine = engineSel.value;
           var cur = currentValues();
@@ -239,6 +291,7 @@
           show('tf-row-transport', engine === 'backhaul');
           show('tf-row-sni', engine === 'xray');
           show('tf-row-flow', engine === 'xray');
+          show('tf-row-direct', engine === 'xray');
           show('tf-row-control', engine === 'gre-frp' || engine === 'backhaul');
           show('tf-row-targethost', engine !== 'xray');
           form.querySelector('#tf-engine-hint').textContent = engineHint(engine);
@@ -261,6 +314,7 @@
           if (transportSel) transportSel.disabled = (engine !== 'backhaul');
           var tr = transportSel ? transportSel.value : 'tcp';
           if (engine === 'backhaul' && tr === 'udp' && protoSel.value !== 'udp') protoSel.value = 'udp';
+          syncDirect();
 
           if (resetDefaults) {
             var prev = defaultsFor(lastEngine);
@@ -293,6 +347,7 @@
         if (transportSel) transportSel.addEventListener('change', function () {
           if (transportSel.value === 'udp' && protoSel.value !== 'udp') protoSel.value = 'udp';
         });
+        if (directChk) directChk.addEventListener('change', syncDirect);
 
         form.addEventListener('submit', function (ev) {
           ev.preventDefault();
@@ -323,7 +378,8 @@
           } else if (engine === 'xray') {
             payload.engine_config = {
               server_name: String(fd.get('server_name') || '').trim(),
-              flow: String(fd.get('flow') || '')
+              flow: String(fd.get('flow') || ''),
+              direct_download: !!(directChk && directChk.checked)
             };
           }
           if (!payload.name) { errBox.textContent = 'نام تونل را وارد کنید.'; errBox.hidden = false; return; }
@@ -369,7 +425,7 @@
       var nodes = [];
 
       function draw() {
-        var head = S.pageHead('تونل‌ها', 'هر تونل پورت عمومی سرور ایران را از طریق GRE به سرویس مقصد روی سرور خارج متصل می‌کند؛ آپلود کاربر از ایران به خارج و دانلود کاربر از خارج به ایران از همین تونل عبور می‌کند.',
+        var head = S.pageHead('تونل‌ها', 'هر تونل پورت عمومی سرور ایران را از طریق GRE به سرویس مقصد روی سرور خارج متصل می‌کند؛ در حالت عادی آپلود و دانلود از همین تونل عبور می‌کنند و در Xray با «دانلود مستقیم» فقط آپلود از ایران می‌رود و دانلود مستقیم از سرور خارج می‌آید.',
           '<button type="button" class="btn btn-primary" data-action="new">' + S.icon('plus') + ' تونل جدید</button>');
         var body;
         if (!tunnels.length) {

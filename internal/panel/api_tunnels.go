@@ -6,6 +6,8 @@ import (
 	"fmt"
 	"net"
 	"net/http"
+	"net/url"
+	"strconv"
 	"strings"
 	"time"
 
@@ -48,15 +50,22 @@ type applyResult struct {
 
 type tunnelView struct {
 	model.Tunnel
-	NodeName   string `json:"node_name,omitempty"`
-	ClientLink string `json:"client_link,omitempty"`
+	NodeName       string `json:"node_name,omitempty"`
+	NodePublicIP   string `json:"node_public_ip,omitempty"`
+	DirectDownload bool   `json:"direct_download,omitempty"`
+	ClientLink     string `json:"client_link,omitempty"`
+	DirectLink     string `json:"direct_link,omitempty"`
+	SpareLink      string `json:"spare_link,omitempty"`
 }
 
 func (s *Server) viewOf(t model.Tunnel, nodes []model.Node) tunnelView {
-	v := tunnelView{Tunnel: t}
+	v := tunnelView{Tunnel: t, DirectDownload: tunnel.DirectDownload(t)}
+	var nodeIP string
 	for _, n := range nodes {
 		if n.ID == t.NodeID {
 			v.NodeName = n.Name
+			nodeIP = strings.TrimSpace(n.PublicIP)
+			v.NodePublicIP = nodeIP
 			break
 		}
 	}
@@ -66,6 +75,13 @@ func (s *Server) viewOf(t model.Tunnel, nodes []model.Node) tunnelView {
 			hubIP = t.HubPublicIP
 		}
 		v.ClientLink = tunnel.XrayClientLink(t, hubIP)
+		if v.DirectDownload {
+			v.SpareLink = v.ClientLink
+			if direct := tunnel.XrayDirectClientLink(t, hubIP, nodeIP); direct != "" {
+				v.DirectLink = direct
+				v.ClientLink = direct
+			}
+		}
 	}
 	return v
 }
@@ -332,6 +348,25 @@ func sanitizeEngineConfig(engine string, incoming map[string]any, prev model.Tun
 			}
 		}
 		if incoming != nil {
+			if raw, ok := incoming["direct_download"]; ok {
+				direct, valid := parseBoolValue(raw)
+				if !valid {
+					return nil, errors.New("مقدار گزینهٔ دانلود مستقیم نامعتبر است")
+				}
+				cfg["direct_download"] = direct
+			}
+			if raw, ok := incoming["path"]; ok {
+				p := strings.TrimSpace(strVal(raw))
+				if p != "" {
+					if !strings.HasPrefix(p, "/") {
+						p = "/" + p
+					}
+					if !validXrayPath(p) {
+						return nil, errors.New("مسیر XHTTP نامعتبر است؛ باید با / شروع شود و فقط حروف انگلیسی، عدد و - _ . ~ / داشته باشد (حداکثر ۶۴ کاراکتر)")
+					}
+					cfg["path"] = p
+				}
+			}
 			if raw, ok := incoming["server_name"]; ok {
 				sni := strings.ToLower(strings.TrimSpace(strVal(raw)))
 				if sni != "" {
@@ -360,6 +395,62 @@ func sanitizeEngineConfig(engine string, incoming map[string]any, prev model.Tun
 	default:
 		return nil, nil
 	}
+}
+
+func parseBoolValue(v any) (bool, bool) {
+	switch x := v.(type) {
+	case bool:
+		return x, true
+	case float64:
+		if x == 0 {
+			return false, true
+		}
+		if x == 1 {
+			return true, true
+		}
+		return false, false
+	case string:
+		switch strings.ToLower(strings.TrimSpace(x)) {
+		case "1", "true", "yes", "on":
+			return true, true
+		case "0", "false", "no", "off", "":
+			return false, true
+		}
+	}
+	return false, false
+}
+
+func validXrayPath(p string) bool {
+	if len(p) < 1 || len(p) > 64 || p[0] != '/' {
+		return false
+	}
+	for _, r := range p {
+		if (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') || (r >= '0' && r <= '9') ||
+			r == '/' || r == '-' || r == '_' || r == '.' || r == '~' {
+			continue
+		}
+		return false
+	}
+	return true
+}
+
+func urlPortOrDefault(raw string) int {
+	u, err := url.Parse(strings.TrimSpace(raw))
+	if err != nil || u.Host == "" {
+		return 0
+	}
+	if p := u.Port(); p != "" {
+		if n, err := strconv.Atoi(p); err == nil {
+			return n
+		}
+	}
+	switch strings.ToLower(u.Scheme) {
+	case "https":
+		return 443
+	case "http":
+		return 80
+	}
+	return 0
 }
 
 func (s *Server) prepareTunnel(base model.Tunnel, in tunnelInput, creating bool) (model.Tunnel, error) {
@@ -574,6 +665,25 @@ func (s *Server) prepareTunnel(base model.Tunnel, in tunnelInput, creating bool)
 	tunnel.EnsureEngineDefaults(&t)
 	if err := engine.Validate(t); err != nil {
 		return t, err
+	}
+
+	// Direct Download binds XHTTP on 0.0.0.0:<target_port> on the foreign
+	// server, so that port must not collide with any other Xray inbound on the
+	// same foreign server (in either direction) or with the node agent port.
+	if t.Engine == model.EngineXray && tunnel.DirectDownload(t) {
+		if agentPort := urlPortOrDefault(node.AgentURL); agentPort != 0 && agentPort == t.TargetPort {
+			return t, fmt.Errorf("پورت Xray خارج %d با پورت عامل نود (%d) تداخل دارد؛ پورت دیگری انتخاب کنید", t.TargetPort, agentPort)
+		}
+	}
+	if t.Engine == model.EngineXray {
+		for _, o := range siblings {
+			if o.Engine != model.EngineXray || !s.sameGREEndpoints(o, t) || o.TargetPort != t.TargetPort {
+				continue
+			}
+			if tunnel.DirectDownload(t) || tunnel.DirectDownload(o) {
+				return t, fmt.Errorf("پورت Xray خارج %d برای دانلود مستقیم با تونل «%s» روی همین سرور خارج تداخل دارد؛ پورت دیگری انتخاب کنید", t.TargetPort, o.Name)
+			}
+		}
 	}
 
 	if t.HubPublicIP == "" || creating {
@@ -826,8 +936,25 @@ func (s *Server) applyTunnelLocked(ctx context.Context, t model.Tunnel, node mod
 		return res
 	}
 
+	if tunnel.DirectDownload(t) {
+		if in.NodePublicIP == "" {
+			res.Warnings = append(res.Warnings, "آی‌پی عمومی سرور خارج خالی است؛ لینک دانلود مستقیم ساخته نمی‌شود")
+		} else {
+			addr := net.JoinHostPort(in.NodePublicIP, strconv.Itoa(t.TargetPort))
+			pctx, pcancel := context.WithTimeout(context.Background(), 3*time.Second)
+			perr := tunnel.QuickTCPProbe(pctx, addr, 1800*time.Millisecond)
+			pcancel()
+			if perr != nil {
+				res.Warnings = append(res.Warnings, fmt.Sprintf("پورت دانلود مستقیم روی سرور خارج (%s) از بیرون در دسترس نیست؛ TCP %d را در فایروال محلی و ابری سرور خارج باز کنید (%v)", addr, t.TargetPort, perr))
+			}
+		}
+	}
+
 	res.OK = true
 	res.Message = "تونل روی سرور ایران و سرور خارج فعال است"
+	if tunnel.DirectDownload(t) {
+		res.Message = "تونل فعال است؛ دانلود مستقیم از سرور خارج (XHTTP + REALITY) و لینک یدک از ایران آماده است"
+	}
 	s.saveTunnelStatus(t.ID, model.StatusRunning, res.Message, pickLatency(hubSt.LatencyMS, nodeSt.LatencyMS), hubSt.RXBytes, hubSt.TXBytes)
 	return res
 }
@@ -909,6 +1036,9 @@ func (s *Server) refreshTunnelLocked(ctx context.Context, t model.Tunnel, node m
 	default:
 		state = model.StatusRunning
 		msg = "هر دو طرف فعال هستند"
+		if strings.Contains(hubSt.Message, "Direct Download") {
+			msg = hubSt.Message + "؛ سرور خارج فعال است"
+		}
 	}
 	res.OK = state == model.StatusRunning
 	res.Message = msg
