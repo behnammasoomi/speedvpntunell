@@ -4,7 +4,9 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net"
+	"os"
 	"strconv"
 	"strings"
 	"time"
@@ -87,8 +89,19 @@ func (e *XrayEngine) Apply(ctx context.Context, env Env, in ApplyInput) (string,
 			return "", err
 		}
 		key := procKey(env, t.ID, "xray")
-		if err := env.Procs.Start(ctx, key, env.logPath("xray-"+t.ID+".log"), bin, "run", "-config", path); err != nil {
+		logPath := env.logPath("xray-" + t.ID + ".log")
+		if err := env.Procs.Start(ctx, key, logPath, bin, "run", "-config", path); err != nil {
 			return "", err
+		}
+		if !env.DryRun {
+			probeAddr := "127.0.0.1:" + strconv.Itoa(t.TargetPort)
+			if !DirectDownload(t) {
+				probeAddr = net.JoinHostPort(in.NodeGreIP, strconv.Itoa(t.TargetPort))
+			}
+			if err := waitXrayListening(ctx, env, key, probeAddr, logPath, 3*time.Second); err != nil {
+				env.Procs.Stop(key)
+				return "", err
+			}
 		}
 		if DirectDownload(t) {
 			msg := "Xray VLESS XHTTP+Reality (Direct Download) started on 0.0.0.0:" + strconv.Itoa(t.TargetPort)
@@ -177,6 +190,69 @@ func (e *XrayEngine) Status(ctx context.Context, env Env, in ApplyInput) (Status
 		st.Message = "relay + GRE up; Direct Download endpoint " + publicAddr + " reachable"
 	}
 	return st, nil
+}
+
+// waitXrayListening verifies that the freshly started Xray process stayed
+// alive and is accepting TCP connections on addr. Without this check a bind
+// failure (for example another panel already using the port) was reported as a
+// successful start until the process was noticed to have exited later.
+func waitXrayListening(ctx context.Context, env Env, key, addr, logPath string, timeout time.Duration) error {
+	deadline := time.Now().Add(timeout)
+	var lastErr error
+	for {
+		if !env.Procs.Running(key) {
+			detail := xrayLogTail(logPath)
+			if detail == "" {
+				detail = env.Procs.LastError(key)
+			}
+			if detail == "" {
+				detail = "process exited"
+			}
+			return fmt.Errorf("Xray exited before listening on %s: %s", addr, detail)
+		}
+		dctx, cancel := context.WithTimeout(ctx, 250*time.Millisecond)
+		conn, err := (&net.Dialer{}).DialContext(dctx, "tcp", addr)
+		cancel()
+		if err == nil {
+			_ = conn.Close()
+			return nil
+		}
+		lastErr = err
+		if time.Now().After(deadline) {
+			return fmt.Errorf("Xray did not start listening on %s within %s: %v", addr, timeout, lastErr)
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(100 * time.Millisecond):
+		}
+	}
+}
+
+// xrayLogTail returns the last non-empty line from an Xray log file.
+func xrayLogTail(path string) string {
+	const maxBytes = 512
+	f, err := os.Open(path)
+	if err != nil {
+		return ""
+	}
+	defer f.Close()
+	if st, err := f.Stat(); err == nil && st.Size() > maxBytes {
+		_, _ = f.Seek(-maxBytes, io.SeekEnd)
+	}
+	raw, _ := io.ReadAll(f)
+	lines := strings.Split(strings.TrimSpace(string(raw)), "\n")
+	for i := len(lines) - 1; i >= 0; i-- {
+		line := strings.TrimSpace(lines[i])
+		if line == "" {
+			continue
+		}
+		if len(line) > 240 {
+			line = line[len(line)-240:]
+		}
+		return line
+	}
+	return ""
 }
 
 // openNodeDirectPort makes a best-effort attempt to allow the Direct Download

@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -226,6 +227,56 @@ func TestAgentApplyAllEngines(t *testing.T) {
 	// The agent stores applied tunnels separately from hub-managed tunnels.
 	if _, ok := st.Tunnel("tun_xray1"); ok {
 		t.Fatal("applied tunnel must not be stored in the hub tunnel list")
+	}
+}
+
+func TestAgentDirectDownloadSkipsBusyTargetPort(t *testing.T) {
+	ts, st := newTestAgent(t)
+
+	// Simulate another service (for example a 3x-ui inbound) already listening
+	// on the configured Direct Download port.
+	ln, err := net.Listen("tcp", "0.0.0.0:0")
+	if err != nil {
+		t.Fatalf("occupy target port: %v", err)
+	}
+	defer ln.Close()
+	busyPort := ln.Addr().(*net.TCPAddr).Port
+
+	direct := model.Tunnel{
+		ID: "tun_direct1", Name: "Direct", Engine: model.EngineXray, Protocol: "tcp",
+		Enabled: true, PublicPort: 16953, TargetPort: busyPort,
+		GreLocalIP: "10.210.24.1", GreRemoteIP: "10.210.24.2",
+		EngineConfig: map[string]any{
+			"uuid": "11111111-2222-3333-4444-555555555555", "private_key": "cHJpdmF0ZQ", "public_key": "cHVibGlj",
+			"short_id": "abcd1234", "server_name": "www.cloudflare.com", "flow": "xtls-rprx-vision",
+			"direct_download": true,
+		},
+	}
+	code, out := agentReq(t, ts, http.MethodPost, "/agent/v1/tunnels/apply", testAgentToken, applyReq(direct))
+	if code != http.StatusOK {
+		t.Fatalf("direct apply: %d %+v", code, out)
+	}
+	status := out["status"].(map[string]any)
+	gotPort := int(status["target_port"].(float64))
+	if gotPort == busyPort || gotPort < 1 || gotPort > 65535 {
+		t.Fatalf("agent did not move Direct Download off busy port %d: %+v", busyPort, status)
+	}
+	if status["active"] != true || status["status"] != model.StatusRunning {
+		t.Fatalf("direct tunnel not active after port move: %+v", status)
+	}
+	for _, stored := range st.AppliedTunnels() {
+		if stored.ID == direct.ID && stored.TargetPort != gotPort {
+			t.Fatalf("stored applied tunnel target_port = %d, want %d", stored.TargetPort, gotPort)
+		}
+	}
+	// Status polling must expose the same effective port to the hub.
+	code, out = agentReq(t, ts, http.MethodGet, "/agent/v1/status", testAgentToken, nil)
+	if code != http.StatusOK {
+		t.Fatalf("status: %d", code)
+	}
+	tunStatus := out["tunnels"].(map[string]any)[direct.ID].(map[string]any)
+	if int(tunStatus["target_port"].(float64)) != gotPort {
+		t.Fatalf("status target_port = %v, want %d", tunStatus["target_port"], gotPort)
 	}
 }
 

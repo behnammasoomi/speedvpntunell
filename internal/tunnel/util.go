@@ -296,6 +296,51 @@ func XrayDirectClientLink(t model.Tunnel, hubPublicIP, nodePublicIP string) stri
 	return xrayShareLink(t, host, port, true, nodePublicIP)
 }
 
+// PortIsFree reports whether a TCP listener can bind 0.0.0.0:port right now.
+// Binding the wildcard address catches services listening on localhost, the
+// public interface, or a GRE address as well.
+func PortIsFree(port int) bool {
+	if port < 1 || port > 65535 {
+		return false
+	}
+	ln, err := net.Listen("tcp", "0.0.0.0:"+strconv.Itoa(port))
+	if err != nil {
+		return false
+	}
+	_ = ln.Close()
+	return true
+}
+
+// ChooseDirectDownloadPort returns requested when it is usable. Otherwise it
+// picks the first free port from the documented Xray range (10443-10463) and
+// finally lets the kernel assign a free ephemeral port. excluded contains
+// ports reserved by the agent or assigned to other tunnels on the same node.
+func ChooseDirectDownloadPort(requested int, excluded map[int]bool) (int, bool) {
+	available := func(p int) bool {
+		return p >= 1 && p <= 65535 && !excluded[p] && PortIsFree(p)
+	}
+	if available(requested) {
+		return requested, true
+	}
+	for p := 10443; p <= 10463; p++ {
+		if p != requested && available(p) {
+			return p, true
+		}
+	}
+	for i := 0; i < 8; i++ {
+		ln, err := net.Listen("tcp", "0.0.0.0:0")
+		if err != nil {
+			return 0, false
+		}
+		addr, ok := ln.Addr().(*net.TCPAddr)
+		_ = ln.Close()
+		if ok && addr.Port >= 1 && addr.Port <= 65535 && !excluded[addr.Port] {
+			return addr.Port, true
+		}
+	}
+	return 0, false
+}
+
 // QuickTCPProbe checks whether a TCP endpoint accepts connections.
 func QuickTCPProbe(ctx context.Context, addr string, timeout time.Duration) error {
 	d := net.Dialer{Timeout: timeout}

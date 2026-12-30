@@ -914,6 +914,36 @@ func (s *Server) applyTunnelLocked(ctx context.Context, t model.Tunnel, node mod
 		n.LastError = ""
 	})
 
+	// For Direct Download, the node agent may have moved the Xray listener to
+	// a free foreign port when the configured target port was already used by
+	// another service. Adopt the effective port, persist it, and re-point the
+	// hub relay + regenerated share links at it.
+	var portChangeNote string
+	if tunnel.DirectDownload(t) && nodeSt.TargetPort > 0 && nodeSt.TargetPort != t.TargetPort {
+		oldPort, newPort := t.TargetPort, nodeSt.TargetPort
+		if _, ok := s.store.UpdateTunnel(t.ID, func(tt *model.Tunnel) { tt.TargetPort = newPort }); !ok {
+			msg := "ذخیرهٔ پورت جدید سرور خارج ناموفق بود"
+			res.Error = msg
+			res.Message = msg
+			s.saveTunnelStatus(t.ID, model.StatusError, msg, 0, 0, 0)
+			return res
+		}
+		t.TargetPort = newPort
+		s.mgr.SetSettings(settings)
+		hubSt2, hubErr2 := s.mgr.Apply(ctx, s.applyInputFor(t, node))
+		if hubErr2 != nil {
+			msg := "پورت جدید سرور خارج ذخیره شد اما به‌روزرسانی رله ایران ناموفق بود: " + hubErr2.Error()
+			res.Error = msg
+			res.Message = msg
+			s.saveTunnelStatus(t.ID, model.StatusError, msg, 0, 0, 0)
+			return res
+		}
+		hubSt = hubSt2
+		res.Hub = &hubSt
+		portChangeNote = fmt.Sprintf("پورت سرور خارج از %d به %d تغییر کرد چون پورت قبلی اشغال بود", oldPort, newPort)
+		res.Warnings = append(res.Warnings, portChangeNote+"؛ لینک‌ها با پورت جدید به‌روزرسانی شدند")
+	}
+
 	if !nodeSt.Active || (nodeSt.Status != "" && nodeSt.Status != model.StatusRunning) {
 		state := model.StatusDegraded
 		switch nodeSt.Status {
@@ -954,6 +984,9 @@ func (s *Server) applyTunnelLocked(ctx context.Context, t model.Tunnel, node mod
 	res.Message = "تونل روی سرور ایران و سرور خارج فعال است"
 	if tunnel.DirectDownload(t) {
 		res.Message = "تونل فعال است؛ دانلود مستقیم از سرور خارج (XHTTP + REALITY) و لینک یدک از ایران آماده است"
+		if portChangeNote != "" {
+			res.Message += "؛ " + portChangeNote
+		}
 	}
 	s.saveTunnelStatus(t.ID, model.StatusRunning, res.Message, pickLatency(hubSt.LatencyMS, nodeSt.LatencyMS), hubSt.RXBytes, hubSt.TXBytes)
 	return res
@@ -1030,6 +1063,9 @@ func (s *Server) refreshTunnelLocked(ctx context.Context, t model.Tunnel, node m
 			state = model.StatusDegraded
 		}
 		msg = "سرور خارج: " + firstNonEmptyStr(nodeSt.Message, firstNonEmptyStr(nodeSt.Status, "غیرفعال"))
+	case tunnel.DirectDownload(t) && nodeSt.TargetPort > 0 && nodeSt.TargetPort != t.TargetPort:
+		state = model.StatusDegraded
+		msg = fmt.Sprintf("پورت مؤثر Xray روی سرور خارج (%d) با پورت ذخیره‌شدهٔ تونل (%d) متفاوت است؛ تونل را دوباره اعمال کنید تا لینک‌ها و رله به‌روزرسانی شوند", nodeSt.TargetPort, t.TargetPort)
 	case hubSt.State == model.StatusDegraded:
 		state = model.StatusDegraded
 		msg = "سرور ایران: " + hubSt.Message + "؛ سرور خارج فعال است"

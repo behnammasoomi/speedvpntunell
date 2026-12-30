@@ -142,15 +142,16 @@ type AuditEntry struct {
 
 // AgentTunnelStatus is reported by a node for one applied tunnel.
 type AgentTunnelStatus struct {
-	ID        string    `json:"id"`
-	Engine    string    `json:"engine"`
-	Active    bool      `json:"active"`
-	Status    string    `json:"status"`
-	Message   string    `json:"message,omitempty"`
-	LatencyMS float64   `json:"latency_ms,omitempty"`
-	RXBytes   uint64    `json:"rx_bytes,omitempty"`
-	TXBytes   uint64    `json:"tx_bytes,omitempty"`
-	UpdatedAt time.Time `json:"updated_at"`
+	ID         string    `json:"id"`
+	Engine     string    `json:"engine"`
+	Active     bool      `json:"active"`
+	Status     string    `json:"status"`
+	Message    string    `json:"message,omitempty"`
+	TargetPort int       `json:"target_port,omitempty"`
+	LatencyMS  float64   `json:"latency_ms,omitempty"`
+	RXBytes    uint64    `json:"rx_bytes,omitempty"`
+	TXBytes    uint64    `json:"tx_bytes,omitempty"`
+	UpdatedAt  time.Time `json:"updated_at"`
 }
 
 // AgentStatus is the status payload returned by a node agent.

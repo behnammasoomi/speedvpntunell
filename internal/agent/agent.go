@@ -83,8 +83,8 @@ func (a *Agent) handleStatus(w http.ResponseWriter, r *http.Request) {
 		st := a.mgr.Status(r.Context(), in)
 		status.Tunnels[t.ID] = model.AgentTunnelStatus{
 			ID: t.ID, Engine: t.Engine, Active: st.Active, Status: st.State,
-			Message: st.Message, LatencyMS: st.LatencyMS, RXBytes: st.RXBytes,
-			TXBytes: st.TXBytes, UpdatedAt: st.CheckedAt,
+			Message: st.Message, TargetPort: t.TargetPort, LatencyMS: st.LatencyMS,
+			RXBytes: st.RXBytes, TXBytes: st.TXBytes, UpdatedAt: st.CheckedAt,
 		}
 	}
 	writeJSON(w, http.StatusOK, status)
@@ -142,29 +142,105 @@ func (a *Agent) handleApply(w http.ResponseWriter, r *http.Request) {
 		t.EngineConfig = map[string]any{}
 	}
 
-	in := tunnel.ApplyInput{
-		Tunnel:       t,
-		HubPublicIP:  firstNonEmpty(t.HubPublicIP, req.HubPublicIP, hostFromURL(a.store.Settings().HubAgentURL)),
-		NodePublicIP: firstNonEmpty(req.NodePublicIP, a.store.Settings().PublicIP),
-		HubGreIP:     firstNonEmpty(req.HubGreIP, t.GreLocalIP),
-		NodeGreIP:    firstNonEmpty(req.NodeGreIP, t.GreRemoteIP),
-	}
-	st, err := a.mgr.Apply(r.Context(), in)
-	t.Status = st.State
-	t.StatusMessage = st.Message
-	t.LastCheck = time.Now().UTC()
-	_ = a.store.UpsertAppliedTunnel(t)
-
+	t, st, err := a.applyTunnel(r.Context(), t, req.NodePublicIP)
 	resp := model.AgentTunnelStatus{
 		ID: t.ID, Engine: t.Engine, Active: st.Active, Status: st.State,
-		Message: st.Message, LatencyMS: st.LatencyMS, RXBytes: st.RXBytes,
-		TXBytes: st.TXBytes, UpdatedAt: st.CheckedAt,
+		Message: st.Message, TargetPort: t.TargetPort, LatencyMS: st.LatencyMS,
+		RXBytes: st.RXBytes, TXBytes: st.TXBytes, UpdatedAt: st.CheckedAt,
 	}
 	if err != nil {
 		writeJSON(w, http.StatusUnprocessableEntity, map[string]any{"error": err.Error(), "status": resp})
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"status": resp})
+}
+
+// applyTunnel applies one tunnel on the node. Direct Download Xray binds a
+// public port on the foreign server; when another service already owns that
+// port (for example a separate 3x-ui inbound), a free port is selected
+// automatically and reported back to the hub through TargetPort so the hub
+// can update its relay target and client links.
+func (a *Agent) applyTunnel(ctx context.Context, t model.Tunnel, nodePublicIP string) (model.Tunnel, tunnel.Status, error) {
+	t.TargetPort = a.resolveDirectPort(ctx, t)
+	in := tunnel.ApplyInput{
+		Tunnel:       t,
+		HubPublicIP:  firstNonEmpty(t.HubPublicIP, hostFromURL(a.store.Settings().HubAgentURL)),
+		NodePublicIP: firstNonEmpty(nodePublicIP, a.store.Settings().PublicIP),
+		HubGreIP:     t.GreLocalIP,
+		NodeGreIP:    t.GreRemoteIP,
+	}
+	st, err := a.mgr.Apply(ctx, in)
+	t.Status = st.State
+	t.StatusMessage = st.Message
+	t.LastCheck = time.Now().UTC()
+	_ = a.store.UpsertAppliedTunnel(t)
+	return t, st, err
+}
+
+// resolveDirectPort keeps the requested Direct Download port when it is free
+// (and not reserved for another tunnel or the agent), otherwise replaces it
+// with a free fallback port. The node's own previous Xray process is stopped
+// before re-checking so a normal restart is not mistaken for a conflict.
+func (a *Agent) resolveDirectPort(ctx context.Context, t model.Tunnel) int {
+	if !tunnel.DirectDownload(t) {
+		return t.TargetPort
+	}
+	excluded := a.excludedNodePorts(t.ID)
+	usable := func(port int) bool {
+		return port >= 1 && port <= 65535 && !excluded[port] && tunnel.PortIsFree(port)
+	}
+	if usable(t.TargetPort) {
+		return t.TargetPort
+	}
+	if old, ok := findTunnel(a.store.AppliedTunnels(), t.ID); ok {
+		_ = a.mgr.Stop(ctx, a.applyInput(old))
+	}
+	if usable(t.TargetPort) {
+		return t.TargetPort
+	}
+	if port, ok := tunnel.ChooseDirectDownloadPort(t.TargetPort, excluded); ok {
+		return port
+	}
+	return t.TargetPort
+}
+
+// excludedNodePorts lists ports on the foreign server that a new Direct
+// Download Xray listener must not take: the node agent port and the ports of
+// every other applied tunnel.
+func (a *Agent) excludedNodePorts(currentID string) map[int]bool {
+	ex := map[int]bool{}
+	settings := a.store.Settings()
+	if settings.AgentPort > 0 {
+		ex[settings.AgentPort] = true
+	}
+	if p := listenPort(settings.AgentListen); p > 0 {
+		ex[p] = true
+	}
+	for _, o := range a.store.AppliedTunnels() {
+		if o.ID == currentID {
+			continue
+		}
+		if o.TargetPort > 0 {
+			ex[o.TargetPort] = true
+		}
+		if o.ControlPort > 0 {
+			ex[o.ControlPort] = true
+		}
+	}
+	return ex
+}
+
+func listenPort(addr string) int {
+	addr = strings.TrimSpace(addr)
+	if addr == "" {
+		return 0
+	}
+	if i := strings.LastIndex(addr, ":"); i >= 0 {
+		if p, err := strconv.Atoi(addr[i+1:]); err == nil {
+			return p
+		}
+	}
+	return 0
 }
 
 func (a *Agent) handleDelete(w http.ResponseWriter, r *http.Request) {
@@ -205,11 +281,7 @@ func (a *Agent) Resume(ctx context.Context) {
 		if !t.Enabled {
 			continue
 		}
-		if st, err := a.mgr.Apply(ctx, a.applyInput(t)); err == nil {
-			t.Status = st.State
-			t.StatusMessage = st.Message
-			_ = a.store.UpsertAppliedTunnel(t)
-		}
+		_, _, _ = a.applyTunnel(ctx, t, "")
 	}
 }
 

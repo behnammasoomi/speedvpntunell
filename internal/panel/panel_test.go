@@ -1401,3 +1401,78 @@ func TestPanelGREKeyPerServer(t *testing.T) {
 	expectStatus(t, "reserved iface", resp, http.StatusBadRequest)
 	expectErrMsg(t, "reserved iface", resp, "رزرو")
 }
+
+// TestPanelAdoptsNodeDirectDownloadPort verifies that when the node agent
+// moves a Direct Download listener off an occupied foreign port, the hub
+// persists the effective target_port and regenerates links with it.
+func TestPanelAdoptsNodeDirectDownloadPort(t *testing.T) {
+	p := newTestPanel(t, true)
+	expectStatus(t, "login", p.login(testAdminUser, testAdminPass, ""), http.StatusOK)
+
+	fakeAgent := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"status": map[string]any{
+				"id": "tun_direct", "engine": "xray", "active": true, "status": "running",
+				"message": "Xray running", "target_port": 10443,
+			},
+		})
+	}))
+	defer fakeAgent.Close()
+
+	resp := p.request(http.MethodPost, "/panel/api/nodes", map[string]any{
+		"name": "Direct Node", "public_ip": "127.0.0.1", "agent_url": fakeAgent.URL,
+	})
+	expectStatus(t, "create direct node", resp, http.StatusCreated)
+	nodeID := resp.obj(t)["node"].(map[string]any)["id"].(string)
+
+	resp = p.request(http.MethodPost, "/panel/api/tunnels", map[string]any{
+		"name": "Direct Conflict", "node_id": nodeID, "engine": "xray", "protocol": "tcp",
+		"public_port": 16953, "target_port": 16953, "auto_start": false, "enabled": true,
+		"engine_config": map[string]any{"direct_download": true},
+	})
+	expectStatus(t, "create direct tunnel", resp, http.StatusCreated)
+	tunnelID := resp.obj(t)["tunnel"].(map[string]any)["id"].(string)
+
+	resp = p.request(http.MethodPost, "/panel/api/tunnels/"+tunnelID+"/apply", nil)
+	expectStatus(t, "apply direct tunnel", resp, http.StatusOK)
+	out := resp.obj(t)
+	apply := out["apply"].(map[string]any)
+	if apply["ok"] != true {
+		t.Fatalf("apply did not succeed: %+v", apply)
+	}
+	view := out["tunnel"].(map[string]any)
+	if int(view["target_port"].(float64)) != 10443 {
+		t.Fatalf("tunnel target_port = %v, want 10443", view["target_port"])
+	}
+	stored, ok := p.store.Tunnel(tunnelID)
+	if !ok || stored.TargetPort != 10443 {
+		t.Fatalf("stored target_port = %d (ok=%v), want 10443", stored.TargetPort, ok)
+	}
+	warnings, _ := apply["warnings"].([]any)
+	foundPortWarning := false
+	for _, w := range warnings {
+		if s, ok := w.(string); ok && strings.Contains(s, "10443") && strings.Contains(s, "16953") {
+			foundPortWarning = true
+		}
+	}
+	if !foundPortWarning {
+		t.Fatalf("missing port-change warning: %+v", warnings)
+	}
+	link, _ := view["direct_link"].(string)
+	u, err := url.Parse(link)
+	if err != nil {
+		t.Fatalf("parse direct link: %v", err)
+	}
+	var extra map[string]any
+	if err := json.Unmarshal([]byte(u.Query().Get("extra")), &extra); err != nil {
+		t.Fatalf("parse extra: %v", err)
+	}
+	ds := extra["downloadSettings"].(map[string]any)
+	if ds["address"] != "127.0.0.1" || int(ds["port"].(float64)) != 10443 {
+		t.Fatalf("direct link downloadSettings not updated: %+v", ds)
+	}
+	if u.Host != "203.0.113.10:16953" {
+		t.Fatalf("public upload endpoint changed unexpectedly: %s", u.Host)
+	}
+}
