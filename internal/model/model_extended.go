@@ -119,7 +119,7 @@ type CarrierSwitchEvent struct {
 	CreatedAt    time.Time `json:"created_at"`
 	Success      bool      `json:"success"`
 	ErrorMessage string    `json:"error_message,omitempty"`
-)
+}
 
 // ──────────────────────────────────────────────────────────────
 // Cluster Configuration
@@ -210,49 +210,6 @@ type DownloadConfig struct {
 	Host       string `json:"host,omitempty"`
 	Mode       string `json:"mode,omitempty"`
 	Extra      string `json:"extra,omitempty"` // JSON string for additional xhttp settings
-}
-
-// ──────────────────────────────────────────────────────────────
-// Cluster Configuration
-// ──────────────────────────────────────────────────────────────
-
-// ClusterStrategy represents load balancing strategy
-type ClusterStrategy string
-
-const (
-	ClusterStrategyFailover      ClusterStrategy = "failover"       // primary -> backup
-	ClusterStrategyBalance       ClusterStrategy = "balance"        // round-robin
-	ClusterStrategySticky        ClusterStrategy = "sticky"         // consistent hash by client IP
-	ClusterStrategyLeastLatency  ClusterStrategy = "least_latency"  // lowest latency
-	ClusterStrategyLeastConns    ClusterStrategy = "least_conns"    // fewest active connections
-)
-
-// ClusterConfig represents a cluster of foreign servers behind one Iran port
-type ClusterConfig struct {
-	ID               string           `json:"id"`
-	Name             string           `json:"name"`
-	Strategy         ClusterStrategy  `json:"strategy"`
-	HubPort          int              `json:"hub_port"`           // public port on Iran
-	Enabled          bool             `json:"enabled"`
-	MaxConcurrent    int              `json:"max_concurrent"`     // 0 = unlimited
-	StickyTimeoutSec int              `json:"sticky_timeout_sec"` // for sticky strategy
-	HealthCheckSec   int              `json:"health_check_sec"`   // interval
-	Nodes            []ClusterNode    `json:"nodes"`
-	CreatedAt        time.Time        `json:"created_at"`
-	UpdatedAt        time.Time        `json:"updated_at"`
-}
-
-// ClusterNode represents a foreign server in a cluster
-type ClusterNode struct {
-	NodeID       string  `json:"node_id"`
-	Weight       int     `json:"weight"`        // for balance strategy
-	Priority     int     `json:"priority"`      // for failover (lower = higher priority)
-	MaxConns     int     `json:"max_conns"`     // 0 = unlimited
-	Enabled      bool    `json:"enabled"`
-	BackupOnly   bool    `json:"backup_only"`   // only used when primary fails
-	LatencyMS    float64 `json:"latency_ms"`    // current measured latency
-	Online       bool    `json:"online"`
-	LastCheckAt  time.Time `json:"last_check_at"`
 }
 
 // ──────────────────────────────────────────────────────────────
