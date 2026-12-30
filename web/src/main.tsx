@@ -37,7 +37,7 @@ root.render(
             rowHoverBg: '#f5f5f5',
           },
         },
-      },
+      }},
       message={{ maxCount: 3, duration: 3, rtl: true }}
     }
     >
