@@ -39,6 +39,7 @@ root.render(
         },
       },
       message={{ maxCount: 3, duration: 3, rtl: true }}
+    }
     >
       <BrowserRouter>
         <App />
