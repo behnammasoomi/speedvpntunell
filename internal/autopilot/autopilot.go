@@ -348,7 +348,9 @@ func (a *Autopilot) switchCarrier(ctx context.Context, t model.Tunnel, from, to 
 	}
 
 	// Update tunnel in store
-	a.store.UpdateTunnel(updatedTunnel)
+	_, _ = a.store.UpdateTunnel(updatedTunnel.ID, func(t *model.Tunnel) {
+		*t = updatedTunnel
+	})
 }
 
 // recordSwitchEvent records a carrier switch event

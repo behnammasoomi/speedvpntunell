@@ -213,6 +213,81 @@ type DownloadConfig struct {
 }
 
 // ──────────────────────────────────────────────────────────────
+// 3x-ui Integration Models
+// ──────────────────────────────────────────────────────────────
+
+// XUIInbound represents a 3x-ui inbound configuration
+type XUIInbound struct {
+	ID          int64              `json:"id"`
+	Port        int                `json:"port"`
+	Protocol    string             `json:"protocol"` // vless, vmess, trojan, etc.
+	Tag         string             `json:"tag"`
+	Listen      string             `json:"listen"`
+	Remark      string             `json:"remark"`
+	Enable      bool               `json:"enable"`
+	Settings    string             `json:"settings"`     // JSON string
+	StreamSettings string          `json:"streamSettings"` // JSON string
+	Sniffing    string             `json:"sniffing"`     // JSON string
+	Allocate    string             `json:"allocate"`     // JSON string
+	Stats       XUIInboundStats    `json:"stats,omitempty"`
+	CreatedAt   time.Time          `json:"created_at"`
+	UpdatedAt   time.Time          `json:"updated_at"`
+}
+
+// XUIInboundStats holds traffic stats for an inbound
+type XUIInboundStats struct {
+	TotalTraffic int64 `json:"total"`
+	Uplink       int64 `json:"uplink"`
+	Downlink     int64 `json:"downlink"`
+}
+
+// XUIClient represents a 3x-ui client (user)
+type XUIClient struct {
+	ID           string    `json:"id"`
+	Email        string    `json:"email"`
+	Enable       bool      `json:"enable"`
+	ExpiryTime   int64     `json:"expiryTime"` // milliseconds
+	TotalGB      int64     `json:"totalGB"`    // bytes
+	Reset        int64     `json:"reset"`      // 0 = no reset
+	SubID        string    `json:"subId"`
+	Flow         string    `json:"flow,omitempty"`
+	CreatedAt    time.Time `json:"created_at"`
+	UpdatedAt    time.Time `json:"updated_at"`
+}
+
+// XUISettings holds connection settings for 3x-ui panel
+type XUISettings struct {
+	URL         string `json:"url"`          // e.g., https://panel.example.com:2052/secret/
+	Username    string `json:"username"`     // admin username
+	Password    string `json:"password"`     // admin password
+	WebBasePath string `json:"web_base_path"` // e.g., /secret/
+	Cookie      string `json:"cookie,omitempty"` // cached session cookie
+	Enabled     bool   `json:"enabled"`
+	InboundID   int64  `json:"inbound_id"`   // target inbound for auto-create
+	Protocol    string `json:"protocol"`     // default protocol for new inbounds
+}
+
+// XUICredentials for login
+type XUICredentials struct {
+	Username string `json:"username"`
+	Password string `json:"password"`
+}
+
+// XUILoginResponse from 3x-ui
+type XUILoginResponse struct {
+	Success bool   `json:"success"`
+	Msg     string `json:"msg"`
+	Obj     string `json:"obj"` // session cookie
+}
+
+// XUIAPIResponse generic response
+type XUIAPIResponse struct {
+	Success bool        `json:"success"`
+	Msg     string      `json:"msg"`
+	Obj     interface{} `json:"obj"`
+}
+
+// ──────────────────────────────────────────────────────────────
 // Helpers
 // ──────────────────────────────────────────────────────────────
 
