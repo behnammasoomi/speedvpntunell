@@ -959,6 +959,16 @@ func (s *Server) applyTunnelLocked(ctx context.Context, t model.Tunnel, node mod
 	res := applyResult{}
 	settings := s.store.Settings()
 	s.mgr.SetSettings(settings)
+	// Older Xray tunnels may predate auto-generated keys (UUID, REALITY
+	// x25519 pair, short ID, SNI, path). Fill and persist them before applying
+	// so both the panel inbound and the local engine see a complete config.
+	if t.Engine == model.EngineXray {
+		if updated, ok := s.store.UpdateTunnel(t.ID, func(tt *model.Tunnel) {
+			tunnel.EnsureEngineDefaults(tt)
+		}); ok {
+			t = updated
+		}
+	}
 	if t.CustomerID != "" {
 		if c, ok := s.store.Customer(t.CustomerID); !ok {
 			res.Error = "تونل به مشتری‌ای اختصاص دارد که دیگر وجود ندارد"
@@ -994,14 +1004,17 @@ func (s *Server) applyTunnelLocked(ctx context.Context, t model.Tunnel, node mod
 		return res
 	}
 
-	// 3x-ui auto-inbound fallback: when enabled, the matching inbound is found
-	// or created in 3x-ui and the node's own Xray process is skipped. If the
-	// 3x-ui panel is unreachable the tunnel falls back to the built-in Xray.
+	// x-ui / 3x-ui auto-inbound: when enabled, the matching inbound is found
+	// or created in the panel and the node's own Xray process is skipped. If
+	// the panel is unreachable a tunnel that has never been managed falls back
+	// to the built-in Xray; a tunnel that is already managed by the panel stays
+	// managed (its local Xray cannot bind the same foreign port anyway).
 	var xuiNote string
 	if t.Engine == model.EngineXray {
 		xst := settings.XUI
 		if xst.Enabled && xst.AutoCreate {
-			if !tunnel.XUIManaged(t) && node.ID != "" && node.AgentURL != "" {
+			wasManaged := tunnel.XUIManaged(t)
+			if !wasManaged && node.ID != "" && node.AgentURL != "" {
 				// Free the foreign port if this tunnel was previously running its own Xray.
 				sctx, scancel := context.WithTimeout(ctx, 8*time.Second)
 				_ = s.nc.Stop(sctx, node, t.ID)
@@ -1009,21 +1022,33 @@ func (s *Server) applyTunnelLocked(ctx context.Context, t model.Tunnel, node mod
 			}
 			updated, xres, xerr := s.ensureXUIForTunnel(ctx, t, xst)
 			if xerr != nil {
-				res.Warnings = append(res.Warnings, "ساخت/یافتن خودکار اینباند در 3x-ui ناموفق بود؛ Xray داخلی سرور خارج جایگزین شد: "+xerr.Error())
-				if cleared, ok := s.store.UpdateTunnel(t.ID, func(tt *model.Tunnel) {
-					if tt.EngineConfig == nil {
-						tt.EngineConfig = map[string]any{}
+				if wasManaged {
+					res.Warnings = append(res.Warnings, "دسترسی به پنل x-ui / 3x-ui برقرار نشد؛ تونل همچنان مدیریت‌شده باقی ماند تا پورت سرور خارج دوباره اشغال نشود: "+xerr.Error())
+					if kept, ok := s.store.UpdateTunnel(t.ID, func(tt *model.Tunnel) {
+						if tt.EngineConfig == nil {
+							tt.EngineConfig = map[string]any{}
+						}
+						tt.EngineConfig["xui_last_error"] = xerr.Error()
+					}); ok {
+						t = kept
 					}
-					tt.EngineConfig["xui_managed"] = false
-					tt.EngineConfig["xui_last_error"] = xerr.Error()
-				}); ok {
-					t = cleared
 				} else {
-					if t.EngineConfig == nil {
-						t.EngineConfig = map[string]any{}
+					res.Warnings = append(res.Warnings, "ساخت/یافتن خودکار اینباند در پنل x-ui / 3x-ui ناموفق بود؛ Xray داخلی سرور خارج جایگزین شد: "+xerr.Error())
+					if cleared, ok := s.store.UpdateTunnel(t.ID, func(tt *model.Tunnel) {
+						if tt.EngineConfig == nil {
+							tt.EngineConfig = map[string]any{}
+						}
+						tt.EngineConfig["xui_managed"] = false
+						tt.EngineConfig["xui_last_error"] = xerr.Error()
+					}); ok {
+						t = cleared
+					} else {
+						if t.EngineConfig == nil {
+							t.EngineConfig = map[string]any{}
+						}
+						t.EngineConfig["xui_managed"] = false
+						t.EngineConfig["xui_last_error"] = xerr.Error()
 					}
-					t.EngineConfig["xui_managed"] = false
-					t.EngineConfig["xui_last_error"] = xerr.Error()
 				}
 			} else {
 				t = updated
@@ -1033,9 +1058,9 @@ func (s *Server) applyTunnelLocked(ctx context.Context, t model.Tunnel, node mod
 			s.mgr.SetSettings(settings)
 			in = s.applyInputFor(t, node)
 		}
-		// A tunnel already managed by 3x-ui stays managed even when auto-create
-		// is temporarily switched off: turning it back into a local Xray process
-		// would double-bind the same port on the foreign server.
+		// A tunnel already managed by x-ui / 3x-ui stays managed even when
+		// auto-create is temporarily switched off: turning it back into a local
+		// Xray process would double-bind the same port on the foreign server.
 	}
 
 	hubSt, hubErr := s.mgr.Apply(ctx, in)

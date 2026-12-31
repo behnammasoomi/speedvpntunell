@@ -15,11 +15,12 @@ import (
 )
 
 type fakeXUIPanel struct {
-	mu       sync.Mutex
-	nextID   int64
-	inbounds map[int64]*model.XUIInbound
-	creates  int
-	clients  int
+	mu        sync.Mutex
+	nextID    int64
+	inbounds  map[int64]*model.XUIInbound
+	creates   int
+	clients   int
+	installed []string
 }
 
 func newFakeXUIPanel(t *testing.T) (*fakeXUIPanel, *httptest.Server) {
@@ -231,6 +232,31 @@ func newFakeXUIPanel(t *testing.T) (*fakeXUIPanel, *httptest.Server) {
 		if inb := f.inbounds[id]; inb != nil {
 			appendClient(inb, in)
 		}
+		ok(w, nil)
+	})
+	mux.HandleFunc("/panel/api/server/status", func(w http.ResponseWriter, r *http.Request) {
+		if !authed(w, r) {
+			return
+		}
+		ok(w, map[string]any{"xray": map[string]any{"state": "running", "version": "v26.12.31"}})
+	})
+	mux.HandleFunc("/panel/api/server/getXrayVersion", func(w http.ResponseWriter, r *http.Request) {
+		if !authed(w, r) {
+			return
+		}
+		ok(w, []string{"v26.13.1", "v26.12.31"})
+	})
+	mux.HandleFunc("/panel/api/server/installXray/", func(w http.ResponseWriter, r *http.Request) {
+		if !authed(w, r) {
+			return
+		}
+		if r.Method != http.MethodPost {
+			w.WriteHeader(http.StatusMethodNotAllowed)
+			return
+		}
+		f.mu.Lock()
+		f.installed = append(f.installed, strings.TrimPrefix(r.URL.Path, "/panel/api/server/installXray/"))
+		f.mu.Unlock()
 		ok(w, nil)
 	})
 	srv := httptest.NewServer(mux)
@@ -503,7 +529,7 @@ func TestPanelXUIAutoInboundFallbackAndLocalFallback(t *testing.T) {
 	}
 	inb := *fake.inbounds[1]
 	fake.mu.Unlock()
-	if inb.Port != 10443 || inb.Protocol != "vless" || inb.Remark != "Xray Auto ["+tunnelID+"]" {
+	if inb.Port != 10443 || inb.Protocol != "vless" || inb.Remark != "SpeedvpnNew" {
 		t.Fatalf("auto-created inbound mismatch: %+v", inb)
 	}
 	if inb.Tag != "inbound-1" {
@@ -564,6 +590,9 @@ func TestPanelXUIAutoInboundFallbackAndLocalFallback(t *testing.T) {
 	fake.mu.Unlock()
 	if directInb.Port != 18443 {
 		t.Fatalf("direct inbound port = %d, want 18443", directInb.Port)
+	}
+	if directInb.Remark != "SpeedvpnNew2" {
+		t.Fatalf("second auto-created inbound should be numbered SpeedvpnNew2, got %q", directInb.Remark)
 	}
 	directStream := map[string]any{}
 	_ = json.Unmarshal([]byte(directInb.StreamSettings), &directStream)
@@ -643,5 +672,260 @@ func TestPanelXUIAutoInboundFallbackAndLocalFallback(t *testing.T) {
 	fbView = ensureOut["tunnel"].(map[string]any)
 	if fbView["xui_managed"] != true || fbView["xui_last_error"] != nil {
 		t.Fatalf("ensure should clear previous error and mark managed: %+v", fbView)
+	}
+	ecView := fbView["engine_config"].(map[string]any)
+	if ecView["xui_inbound_remark"] != "SpeedvpnNew3" {
+		t.Fatalf("third inbound should be numbered SpeedvpnNew3, got %v", ecView["xui_inbound_remark"])
+	}
+	if ecView["xui_domain"] != "iran.example.com" {
+		t.Fatalf("resolved domain not persisted: %v", ecView["xui_domain"])
+	}
+	if ecView["xui_client_email"] != "svp-"+fallbackID || ecView["xui_tag"] == "" {
+		t.Fatalf("resolved client/tag not persisted: %+v", ecView)
+	}
+	fake.mu.Lock()
+	third := *fake.inbounds[3]
+	fake.mu.Unlock()
+	if third.Remark != "SpeedvpnNew3" || third.Port != 19446 {
+		t.Fatalf("third inbound mismatch: %+v", third)
+	}
+
+	// Xray version status and install via the panel's own API.
+	resp = p.request(http.MethodGet, "/panel/api/xui/xray/versions", nil)
+	expectStatus(t, "xray versions", resp, http.StatusOK)
+	verOut := resp.obj(t)
+	if verOut["panel"] != "3x-ui" {
+		t.Fatalf("expected 3x-ui panel label: %s", resp.text())
+	}
+	xr := verOut["xray"].(map[string]any)
+	if xr["latest"] != "v26.13.1" || xr["outdated"] != true {
+		t.Fatalf("unexpected xray status: %s", resp.text())
+	}
+	resp = p.request(http.MethodPost, "/panel/api/xui/xray/install", map[string]any{})
+	expectStatus(t, "xray install", resp, http.StatusOK)
+	if resp.obj(t)["version"] != "v26.13.1" || resp.obj(t)["panel"] != "3x-ui" {
+		t.Fatalf("missing installed version/panel: %s", resp.text())
+	}
+	fake.mu.Lock()
+	installed := append([]string(nil), fake.installed...)
+	fake.mu.Unlock()
+	if len(installed) != 1 || installed[0] != "v26.13.1" {
+		t.Fatalf("expected latest xray install, got %v", installed)
+	}
+	resp = p.request(http.MethodPost, "/panel/api/xui/xray/install", map[string]any{"version": "../bad"})
+	expectStatus(t, "bad xray version", resp, http.StatusBadRequest)
+}
+
+func TestXUISpecHostResolutionAndDefaults(t *testing.T) {
+	base := model.Tunnel{ID: "tun_x", Name: "T", Engine: model.EngineXray, Protocol: "tcp", TargetPort: 10443}
+
+	// Legacy tunnel without Xray keys: defaults are generated automatically and
+	// the panel URL hostname (non-IP) seeds the host.
+	spec, err := xuiSpecForTunnel(base, model.XUISettings{URL: "https://panel.example.com:2053/secret"}, 0, false, "")
+	if err != nil {
+		t.Fatalf("spec with defaults: %v", err)
+	}
+	if spec.Remark != "SpeedvpnNew" || spec.Tag != "speedvpn-tun_x" || spec.Email != "svp-tun_x" || spec.Mode != "stream-up" {
+		t.Fatalf("unexpected naming: %+v", spec)
+	}
+	if spec.Host != "panel.example.com" {
+		t.Fatalf("expected panel hostname fallback, got %q", spec.Host)
+	}
+	if spec.ClientUUID == "" || spec.PrivateKey == "" || spec.PublicKey == "" || spec.ShortID == "" || spec.SNI == "" {
+		t.Fatalf("missing generated xray defaults: %+v", spec)
+	}
+
+	// Explicit settings.Domain wins over everything.
+	spec, _ = xuiSpecForTunnel(base, model.XUISettings{URL: "https://panel.example.com", Domain: "iran.example.com"}, 0, false, "owned.example.com")
+	if spec.Host != "iran.example.com" {
+		t.Fatalf("explicit domain should win, got %q", spec.Host)
+	}
+
+	// Owned inbound host wins over the panel URL hostname.
+	spec, _ = xuiSpecForTunnel(base, model.XUISettings{URL: "https://panel.example.com"}, 5, true, "owned.example.com")
+	if spec.Host != "owned.example.com" || !spec.PreferredOwned || spec.PreferredID != 5 {
+		t.Fatalf("owned inbound host resolution mismatch: %+v", spec)
+	}
+
+	// IP-only panel URLs are skipped; the tunnel SNI is used.
+	withSNI := base
+	withSNI.EngineConfig = map[string]any{"server_name": "cdn.example.net", "flow": "xtls-rprx-vision"}
+	spec, _ = xuiSpecForTunnel(withSNI, model.XUISettings{URL: "http://1.2.3.4:2053"}, 0, false, "")
+	if spec.Host != "cdn.example.net" {
+		t.Fatalf("expected SNI fallback, got %q", spec.Host)
+	}
+
+	// Direct download: XHTTP, empty flow and normalized path.
+	direct := base
+	direct.EngineConfig = map[string]any{"direct_download": true, "path": "dl"}
+	spec, _ = xuiSpecForTunnel(direct, model.XUISettings{URL: "http://1.2.3.4:2053"}, 0, false, "")
+	if spec.Flow != "" || !spec.XHTTP || spec.Path != "/dl" {
+		t.Fatalf("unexpected direct download spec: %+v", spec)
+	}
+}
+
+func TestPanelXUIEnsureWithAlirezaPanel(t *testing.T) {
+	var mu sync.Mutex
+	inbounds := map[int64]*model.XUIInbound{}
+	nextID := int64(1)
+	var createdRemarks []string
+	okJSON := func(w http.ResponseWriter, obj any) {
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{"success": true, "msg": "", "obj": obj})
+	}
+	mux := http.NewServeMux()
+	mux.HandleFunc("/secretpath/csrf-token", func(w http.ResponseWriter, r *http.Request) { http.NotFound(w, r) })
+	mux.HandleFunc("/secretpath/panel/", func(w http.ResponseWriter, r *http.Request) { http.NotFound(w, r) })
+	mux.HandleFunc("/secretpath/login", func(w http.ResponseWriter, r *http.Request) {
+		var in struct{ Username, Password string }
+		_ = json.NewDecoder(r.Body).Decode(&in)
+		if in.Username != "admin" || in.Password != "secret" {
+			_ = json.NewEncoder(w).Encode(map[string]any{"success": false, "msg": "bad credentials"})
+			return
+		}
+		http.SetCookie(w, &http.Cookie{Name: "x-ui", Value: "ali-sess", Path: "/"})
+		okJSON(w, nil)
+	})
+	authed := func(w http.ResponseWriter, r *http.Request) bool {
+		c, err := r.Cookie("x-ui")
+		if err != nil || c.Value != "ali-sess" {
+			w.WriteHeader(http.StatusUnauthorized)
+			return false
+		}
+		return true
+	}
+	mux.HandleFunc("/secretpath/xui/API/inbounds/get/", func(w http.ResponseWriter, r *http.Request) {
+		if !authed(w, r) {
+			return
+		}
+		id, _ := strconv.ParseInt(strings.TrimPrefix(r.URL.Path, "/secretpath/xui/API/inbounds/get/"), 10, 64)
+		mu.Lock()
+		inb := inbounds[id]
+		mu.Unlock()
+		if inb == nil {
+			_ = json.NewEncoder(w).Encode(map[string]any{"success": false, "msg": "not found"})
+			return
+		}
+		okJSON(w, inb)
+	})
+	mux.HandleFunc("/secretpath/xui/API/inbounds/add", func(w http.ResponseWriter, r *http.Request) {
+		if !authed(w, r) {
+			return
+		}
+		var inb model.XUIInbound
+		_ = json.NewDecoder(r.Body).Decode(&inb)
+		mu.Lock()
+		defer mu.Unlock()
+		inb.ID = nextID
+		nextID++
+		inb.Tag = "inbound-" + strconv.Itoa(inb.Port)
+		inbounds[inb.ID] = &inb
+		createdRemarks = append(createdRemarks, inb.Remark)
+		okJSON(w, inb)
+	})
+	mux.HandleFunc("/secretpath/xui/API/inbounds/update/", func(w http.ResponseWriter, r *http.Request) {
+		if !authed(w, r) {
+			return
+		}
+		id, _ := strconv.ParseInt(strings.TrimPrefix(r.URL.Path, "/secretpath/xui/API/inbounds/update/"), 10, 64)
+		var inb model.XUIInbound
+		_ = json.NewDecoder(r.Body).Decode(&inb)
+		mu.Lock()
+		defer mu.Unlock()
+		inb.ID = id
+		inb.Tag = "inbound-" + strconv.Itoa(inb.Port)
+		inbounds[id] = &inb
+		okJSON(w, nil)
+	})
+	mux.HandleFunc("/secretpath/xui/API/inbounds/", func(w http.ResponseWriter, r *http.Request) {
+		if !authed(w, r) {
+			return
+		}
+		mu.Lock()
+		defer mu.Unlock()
+		list := make([]model.XUIInbound, 0, len(inbounds))
+		for _, inb := range inbounds {
+			list = append(list, *inb)
+		}
+		okJSON(w, list)
+	})
+	aliSrv := httptest.NewServer(mux)
+	defer aliSrv.Close()
+
+	fakeAgent := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		if strings.HasSuffix(r.URL.Path, "/apply") {
+			var req model.ApplyRequest
+			_ = json.NewDecoder(r.Body).Decode(&req)
+			_ = json.NewEncoder(w).Encode(map[string]any{"status": map[string]any{
+				"id": req.Tunnel.ID, "engine": req.Tunnel.Engine, "active": true,
+				"status": model.StatusRunning, "message": "agent applied", "target_port": req.Tunnel.TargetPort,
+			}})
+			return
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{"ok": true})
+	}))
+	defer fakeAgent.Close()
+
+	p := newTestPanel(t, true)
+	expectStatus(t, "login", p.login(testAdminUser, testAdminPass, ""), http.StatusOK)
+	resp := p.request(http.MethodPost, "/panel/api/nodes", map[string]any{
+		"name": "Ali Node", "public_ip": "198.51.100.30", "agent_url": fakeAgent.URL,
+	})
+	expectStatus(t, "create node", resp, http.StatusCreated)
+	nodeID := resp.obj(t)["node"].(map[string]any)["id"].(string)
+
+	// Only URL (with the secret path pasted in), username and password are
+	// required: auto_create defaults to on when enabling and domain stays empty.
+	resp = p.request(http.MethodPut, "/panel/api/xui/settings", map[string]any{
+		"url": aliSrv.URL + "/secretpath", "username": "admin", "password": "secret", "enabled": true,
+	})
+	expectStatus(t, "save alireza settings", resp, http.StatusOK)
+	saved := resp.obj(t)["settings"].(map[string]any)
+	if saved["auto_create"] != true || saved["domain"] != "" {
+		t.Fatalf("expected auto_create default on and empty domain: %+v", saved)
+	}
+
+	// Connection test reports the detected panel family.
+	resp = p.request(http.MethodPost, "/panel/api/xui/test", map[string]any{})
+	expectStatus(t, "alireza test", resp, http.StatusOK)
+	if resp.obj(t)["panel"] != "x-ui" {
+		t.Fatalf("expected detected x-ui panel: %s", resp.text())
+	}
+
+	for i, name := range []string{"Ali One", "Ali Two"} {
+		resp = p.request(http.MethodPost, "/panel/api/tunnels", map[string]any{
+			"name": name, "node_id": nodeID, "engine": "xray", "protocol": "tcp",
+			"public_port": 19500 + i, "target_port": 10500 + i, "auto_start": false, "enabled": true,
+		})
+		expectStatus(t, "create tunnel", resp, http.StatusCreated)
+		tid := resp.obj(t)["tunnel"].(map[string]any)["id"].(string)
+		resp = p.request(http.MethodPost, "/panel/api/tunnels/"+tid+"/apply", nil)
+		expectStatus(t, "apply tunnel", resp, http.StatusOK)
+		apply := resp.obj(t)["apply"].(map[string]any)
+		if apply["ok"] != true {
+			t.Fatalf("alireza apply failed: %+v", apply)
+		}
+		view := resp.obj(t)["tunnel"].(map[string]any)
+		if view["xui_managed"] != true {
+			t.Fatalf("tunnel %d should be managed by x-ui: %+v", i, view)
+		}
+		ec := view["engine_config"].(map[string]any)
+		wantRemark := "SpeedvpnNew"
+		if i == 1 {
+			wantRemark = "SpeedvpnNew2"
+		}
+		if ec["xui_inbound_remark"] != wantRemark {
+			t.Fatalf("tunnel %d remark = %v, want %s", i, ec["xui_inbound_remark"], wantRemark)
+		}
+		if ec["xui_domain"] != "www.cloudflare.com" {
+			t.Fatalf("tunnel %d domain = %v, want SNI fallback", i, ec["xui_domain"])
+		}
+	}
+	mu.Lock()
+	remarks := append([]string(nil), createdRemarks...)
+	mu.Unlock()
+	if len(remarks) != 2 || remarks[0] != "SpeedvpnNew" || remarks[1] != "SpeedvpnNew2" {
+		t.Fatalf("unexpected created remarks on alireza panel: %v", remarks)
 	}
 }

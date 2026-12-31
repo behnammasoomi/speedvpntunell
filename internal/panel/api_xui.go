@@ -6,7 +6,9 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
+	"net/url"
 	"regexp"
 	"strconv"
 	"strings"
@@ -23,6 +25,7 @@ var (
 	xuiClientEmailRe = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_.@-]{0,63}$`)
 	xuiWebPathRe     = regexp.MustCompile(`^[A-Za-z0-9_/-]{1,80}$`)
 	xuiRemarkRe      = regexp.MustCompile(`^[^<>]{1,120}$`)
+	xuiXrayVersionRe = regexp.MustCompile(`^[vV]?[0-9][0-9A-Za-z._-]{0,31}$`)
 )
 
 type xuiSettingsInput struct {
@@ -59,7 +62,7 @@ func normalizeXUIWebPath(raw string) (string, error) {
 		return "", nil
 	}
 	if strings.Contains(p, "..") || !xuiWebPathRe.MatchString(p) {
-		return "", errors.New("مسیر پنل 3x-ui نامعتبر است؛ فقط حروف انگلیسی، عدد، - _ / مجاز است (مثلاً xui یا secret)")
+		return "", errors.New("مسیر پنل x-ui / 3x-ui نامعتبر است؛ فقط حروف انگلیسی، عدد، - _ / مجاز است (مثلاً xui یا secret)")
 	}
 	return p, nil
 }
@@ -67,7 +70,7 @@ func normalizeXUIWebPath(raw string) (string, error) {
 func normalizeXUIBaseURL(raw string) (string, error) {
 	u := strings.TrimRight(strings.TrimSpace(raw), "/")
 	if err := validate.URL(u); err != nil {
-		return "", errors.New("آدرس پنل 3x-ui باید با http:// یا https:// شروع شود")
+		return "", errors.New("آدرس پنل x-ui / 3x-ui باید با http:// یا https:// شروع شود")
 	}
 	return u, nil
 }
@@ -87,7 +90,7 @@ func (s *Server) applyXUISettingsInput(cur model.XUISettings, in xuiSettingsInpu
 	if in.Username != "" || out.Username == "" {
 		out.Username = strings.TrimSpace(in.Username)
 		if len(out.Username) > 80 || !validShortText(out.Username, 80) {
-			return out, errors.New("نام کاربری 3x-ui نامعتبر است")
+			return out, errors.New("نام کاربری x-ui / 3x-ui نامعتبر است")
 		}
 	}
 	if in.Password != "" {
@@ -114,10 +117,14 @@ func (s *Server) applyXUISettingsInput(cur model.XUISettings, in xuiSettingsInpu
 	}
 	if in.AutoCreate != nil {
 		out.AutoCreate = *in.AutoCreate
+	} else if out.Enabled && !cur.Enabled && out.URL != "" && out.Username != "" && out.Password != "" {
+		// Enabling a working panel defaults auto-create to on; an operator can
+		// still switch it off explicitly with auto_create=false.
+		out.AutoCreate = true
 	}
 	if in.InboundID != nil {
 		if *in.InboundID < 0 {
-			return out, errors.New("شناسه اینباند 3x-ui نامعتبر است")
+			return out, errors.New("شناسه اینباند x-ui / 3x-ui نامعتبر است")
 		}
 		out.InboundID = *in.InboundID
 	}
@@ -141,11 +148,11 @@ func (s *Server) applyXUISettingsInput(cur model.XUISettings, in xuiSettingsInpu
 		out.Domain = d
 	}
 	if len(out.Password) > 400 {
-		return out, errors.New("رمز عبور 3x-ui بیش از حد طولانی است")
+		return out, errors.New("رمز عبور x-ui / 3x-ui بیش از حد طولانی است")
 	}
 	if out.Enabled {
 		if out.URL == "" || out.Username == "" || out.Password == "" {
-			return out, errors.New("برای فعال‌سازی 3x-ui آدرس پنل، نام کاربری و رمز عبور لازم است")
+			return out, errors.New("برای فعال‌سازی اتصال، آدرس پنل، نام کاربری و رمز عبور x-ui / 3x-ui لازم است")
 		}
 	}
 	return out, nil
@@ -172,17 +179,16 @@ func (s *Server) handleXUISettingsUpdate(w http.ResponseWriter, r *http.Request)
 		sp.XUI = next
 		return nil
 	}); err != nil {
-		writeErr(w, http.StatusInternalServerError, "ذخیره تنظیمات 3x-ui ناموفق بود")
+		writeErr(w, http.StatusInternalServerError, "ذخیره تنظیمات x-ui / 3x-ui ناموفق بود")
 		return
 	}
-	s.audit(r, sessionFrom(r).User, "xui.settings.update", "", "تنظیمات 3x-ui ذخیره شد")
+	s.audit(r, sessionFrom(r).User, "xui.settings.update", "", "تنظیمات x-ui / 3x-ui ذخیره شد")
 	writeOK(w, map[string]any{"ok": true, "settings": redactXUISettings(next)})
 }
 
 func xuiClientFor(st model.XUISettings) (*xui.Client, error) {
 	if strings.TrimSpace(st.URL) == "" || strings.TrimSpace(st.Username) == "" || st.Password == "" {
-		writeStub := "تنظیمات اتصال به پنل 3x-ui کامل نیست (آدرس، نام کاربری و رمز عبور)"
-		return nil, errors.New(writeStub)
+		return nil, errors.New("تنظیمات اتصال به پنل x-ui / 3x-ui کامل نیست (آدرس، نام کاربری و رمز عبور)")
 	}
 	base := strings.TrimRight(strings.TrimSpace(st.URL), "/")
 	webPath := strings.Trim(strings.TrimSpace(st.WebBasePath), "/")
@@ -221,7 +227,7 @@ func (s *Server) handleXUITest(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if candidate.URL == "" {
-		writeErr(w, http.StatusBadRequest, "ابتدا آدرس پنل 3x-ui را وارد کنید")
+		writeErr(w, http.StatusBadRequest, "ابتدا آدرس پنل x-ui / 3x-ui را وارد کنید")
 		return
 	}
 	client, err := xuiClientFor(candidate)
@@ -232,17 +238,18 @@ func (s *Server) handleXUITest(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := context.WithTimeout(r.Context(), 15*time.Second)
 	defer cancel()
 	if err := client.Login(ctx); err != nil {
-		writeErr(w, http.StatusBadGateway, "اتصال به 3x-ui ناموفق بود: "+err.Error())
+		writeErr(w, http.StatusBadGateway, "اتصال به پنل x-ui / 3x-ui ناموفق بود: "+err.Error())
 		return
 	}
 	inbounds, err := client.ListInbounds(ctx)
 	if err != nil {
-		writeErr(w, http.StatusBadGateway, "ورود موفق بود اما دریافت اینباندها ناموفق بود: "+err.Error())
+		writeErr(w, http.StatusBadGateway, "ورود موفق بود اما دریافت اینباندها از پنل "+client.PanelName()+" ناموفق بود: "+err.Error())
 		return
 	}
 	writeOK(w, map[string]any{
 		"success":        true,
-		"message":        fmt.Sprintf("اتصال به 3x-ui برقرار است (%d اینباند یافت شد)", len(inbounds)),
+		"panel":          client.PanelName(),
+		"message":        fmt.Sprintf("اتصال به پنل %s برقرار است (%d اینباند یافت شد)", client.PanelName(), len(inbounds)),
 		"inbounds_count": len(inbounds),
 	})
 }
@@ -263,13 +270,13 @@ func (s *Server) handleXUIInboundsList(w http.ResponseWriter, r *http.Request) {
 	defer cancel()
 	inbounds, err := c.ListInbounds(ctx)
 	if err != nil {
-		writeErr(w, http.StatusBadGateway, "دریافت اینباندهای 3x-ui ناموفق بود: "+err.Error())
+		writeErr(w, http.StatusBadGateway, "دریافت اینباندهای x-ui / 3x-ui ناموفق بود: "+err.Error())
 		return
 	}
 	if inbounds == nil {
 		inbounds = []model.XUIInbound{}
 	}
-	writeOK(w, map[string]any{"inbounds": inbounds, "count": len(inbounds)})
+	writeOK(w, map[string]any{"inbounds": inbounds, "count": len(inbounds), "panel": c.PanelName()})
 }
 
 type xuiInboundBuildInput struct {
@@ -455,7 +462,7 @@ func (s *Server) handleXUIInboundCreate(w http.ResponseWriter, r *http.Request) 
 	defer cancel()
 	id, err := c.AddInbound(ctx, inbound)
 	if err != nil {
-		writeErr(w, http.StatusBadGateway, "ساخت اینباند در 3x-ui ناموفق بود: "+err.Error())
+		writeErr(w, http.StatusBadGateway, "ساخت اینباند در پنل "+c.PanelName()+" ناموفق بود: "+err.Error())
 		return
 	}
 	if id == 0 {
@@ -486,7 +493,7 @@ func (s *Server) handleXUIInboundDelete(w http.ResponseWriter, r *http.Request) 
 	ctx, cancel := context.WithTimeout(r.Context(), 15*time.Second)
 	defer cancel()
 	if err := c.DeleteInbound(ctx, id); err != nil {
-		writeErr(w, http.StatusBadGateway, "حذف اینباند از 3x-ui ناموفق بود: "+err.Error())
+		writeErr(w, http.StatusBadGateway, "حذف اینباند از پنل "+c.PanelName()+" ناموفق بود: "+err.Error())
 		return
 	}
 	s.audit(r, sessionFrom(r).User, "xui.inbound.delete", strconv.FormatInt(id, 10), "")
@@ -589,18 +596,80 @@ func (s *Server) handleXUIClientDelete(w http.ResponseWriter, r *http.Request) {
 	writeOK(w, map[string]any{"ok": true})
 }
 
-// xuiTunnelResult reports the outcome of ensuring a tunnel's 3x-ui inbound.
+// xuiTunnelResult reports the outcome of ensuring a tunnel's panel inbound.
 type xuiTunnelResult struct {
 	Managed     bool   `json:"managed"`
+	Panel       string `json:"panel,omitempty"`
 	InboundID   int64  `json:"inbound_id,omitempty"`
 	InboundPort int    `json:"inbound_port,omitempty"`
+	Remark      string `json:"remark,omitempty"`
+	Tag         string `json:"tag,omitempty"`
+	Domain      string `json:"domain,omitempty"`
 	Created     bool   `json:"created"`
 	Updated     bool   `json:"updated"`
 	ClientAdded bool   `json:"client_added"`
 	Message     string `json:"message"`
 }
 
-func xuiSpecForTunnel(t model.Tunnel, settings model.XUISettings, preferred int64) (xui.InboundSpec, error) {
+// xuiPanelHostname returns the panel URL hostname when it is a real domain
+// name (not an IP address), so it can be used as the XHTTP host automatically.
+func xuiPanelHostname(rawURL string) string {
+	u, err := url.Parse(strings.TrimSpace(rawURL))
+	if err != nil {
+		return ""
+	}
+	h := strings.ToLower(strings.Trim(strings.TrimSpace(u.Hostname()), "[]"))
+	if h == "" || h == "localhost" || net.ParseIP(h) != nil {
+		return ""
+	}
+	return h
+}
+
+// xuiInboundHost extracts the XHTTP host (or REALITY serverName) currently
+// configured on a panel inbound owned by a tunnel.
+func xuiInboundHost(inb *model.XUIInbound) string {
+	if inb == nil || strings.TrimSpace(inb.StreamSettings) == "" {
+		return ""
+	}
+	var stream map[string]any
+	if err := json.Unmarshal([]byte(inb.StreamSettings), &stream); err != nil {
+		return ""
+	}
+	if xs, ok := stream["xhttpSettings"].(map[string]any); ok {
+		if h := strings.ToLower(strings.TrimSpace(strVal(xs["host"]))); h != "" {
+			return h
+		}
+	}
+	if rs, ok := stream["realitySettings"].(map[string]any); ok {
+		for _, key := range []string{"serverNames"} {
+			if sns, ok := rs[key].([]any); ok {
+				for _, s := range sns {
+					if h := strings.ToLower(strings.TrimSpace(strVal(s))); h != "" {
+						return h
+					}
+				}
+			}
+		}
+		if st, ok := rs["settings"].(map[string]any); ok {
+			if sns, ok := st["serverNames"].([]any); ok {
+				for _, s := range sns {
+					if h := strings.ToLower(strings.TrimSpace(strVal(s))); h != "" {
+						return h
+					}
+				}
+			}
+		}
+	}
+	return ""
+}
+
+// xuiSpecForTunnel builds the InboundSpec for a tunnel. Missing Xray keys are
+// filled from engine defaults first so legacy tunnels can still be created in
+// the panel. The host (XHTTP host / auto domain) is resolved in this order:
+// explicit settings.Domain, the owned inbound's current host, the panel URL
+// hostname (when it is not an IP), and finally the tunnel SNI.
+func xuiSpecForTunnel(t model.Tunnel, settings model.XUISettings, preferred int64, owned bool, ownedHost string) (xui.InboundSpec, error) {
+	tunnel.EnsureEngineDefaults(&t)
 	cfg := t.EngineConfig
 	if cfg == nil {
 		cfg = map[string]any{}
@@ -628,7 +697,13 @@ func xuiSpecForTunnel(t model.Tunnel, settings model.XUISettings, preferred int6
 	if dest == "" {
 		dest = sni + ":443"
 	}
-	host := strings.TrimSpace(settings.Domain)
+	host := strings.ToLower(strings.TrimSpace(settings.Domain))
+	if host == "" {
+		host = strings.ToLower(strings.TrimSpace(ownedHost))
+	}
+	if host == "" {
+		host = xuiPanelHostname(settings.URL)
+	}
 	if host == "" {
 		host = sni
 	}
@@ -642,29 +717,30 @@ func xuiSpecForTunnel(t model.Tunnel, settings model.XUISettings, preferred int6
 		proto = settings.Protocol
 	}
 	return xui.InboundSpec{
-		PreferredID: preferred,
-		Tag:         "speedvpn-" + t.ID,
-		Remark:      t.Name + " [" + t.ID + "]",
-		Port:        t.TargetPort,
-		Protocol:    proto,
-		Email:       "svp-" + t.ID,
-		ClientUUID:  uuid,
-		Flow:        flow,
-		XHTTP:       direct,
-		Path:        path,
-		Host:        host,
-		Mode:        "stream-up",
-		SNI:         sni,
-		Dest:        dest,
-		PrivateKey:  privateKey,
-		PublicKey:   strings.TrimSpace(strVal(cfg["public_key"])),
-		ShortID:     shortID,
+		PreferredID:    preferred,
+		PreferredOwned: owned && preferred > 0,
+		Tag:            "speedvpn-" + t.ID,
+		Remark:         xui.DefaultInboundRemark,
+		Port:           t.TargetPort,
+		Protocol:       proto,
+		Email:          "svp-" + t.ID,
+		ClientUUID:     uuid,
+		Flow:           flow,
+		XHTTP:          direct,
+		Path:           path,
+		Host:           host,
+		Mode:           "stream-up",
+		SNI:            sni,
+		Dest:           dest,
+		PrivateKey:     privateKey,
+		PublicKey:      strings.TrimSpace(strVal(cfg["public_key"])),
+		ShortID:        shortID,
 	}, nil
 }
 
-// ensureXUIForTunnel finds or creates the 3x-ui inbound matching an Xray tunnel
-// and makes sure the tunnel's client is present. It persists the resolved
-// inbound ID (and effective port) into the tunnel.
+// ensureXUIForTunnel finds or creates the x-ui / 3x-ui inbound matching an
+// Xray tunnel and makes sure the tunnel's client is present. It persists the
+// resolved inbound ID, remark, tag, domain and effective port into the tunnel.
 func (s *Server) ensureXUIForTunnel(ctx context.Context, t model.Tunnel, settings model.XUISettings) (model.Tunnel, *xuiTunnelResult, error) {
 	res := &xuiTunnelResult{}
 	client, err := xuiClientFor(settings)
@@ -675,8 +751,10 @@ func (s *Server) ensureXUIForTunnel(ctx context.Context, t model.Tunnel, setting
 	// does not own an inbound yet. If another tunnel already owns it, this
 	// tunnel gets its own auto-created inbound to avoid cross-wiring ports.
 	preferred := int64(0)
-	if id, ok := cfgInt64(t.EngineConfig["xui_inbound_id"]); ok {
+	owned := false
+	if id, ok := cfgInt64(t.EngineConfig["xui_inbound_id"]); ok && id > 0 {
 		preferred = id
+		owned = true
 	} else if settings.InboundID > 0 {
 		usedByOther := false
 		for _, other := range s.store.Tunnels() {
@@ -692,49 +770,79 @@ func (s *Server) ensureXUIForTunnel(ctx context.Context, t model.Tunnel, setting
 			preferred = settings.InboundID
 		}
 	}
-	spec, err := xuiSpecForTunnel(t, settings, preferred)
+	cctx, cancel := context.WithTimeout(ctx, 25*time.Second)
+	defer cancel()
+
+	// Read the owned inbound first so an operator-selected host on that
+	// inbound can seed the domain auto-detection.
+	var ownedHost string
+	if owned && preferred > 0 {
+		if inb, gerr := client.GetInbound(cctx, preferred); gerr == nil && inb != nil {
+			ownedHost = xuiInboundHost(inb)
+		}
+	}
+	spec, err := xuiSpecForTunnel(t, settings, preferred, owned, ownedHost)
 	if err != nil {
 		return t, res, err
 	}
-	cctx, cancel := context.WithTimeout(ctx, 20*time.Second)
-	defer cancel()
 	er, err := client.EnsureInbound(cctx, spec)
 	if err != nil {
 		return t, res, err
 	}
+	panelLabel := client.PanelName()
+	res.Panel = panelLabel
 	res.Managed = true
 	res.InboundID = er.InboundID
 	res.Created = er.Created
 	res.Updated = er.Updated
 	res.ClientAdded = er.ClientAdded
+	res.Remark = firstNonEmptyStr(er.Remark, spec.Remark)
+	res.Tag = er.Tag
+	res.Domain = spec.Host
 	newPort := t.TargetPort
 	if er.Inbound != nil && er.Inbound.Port > 0 {
 		res.InboundPort = er.Inbound.Port
 		newPort = er.Inbound.Port
+		if er.Inbound.Remark != "" {
+			res.Remark = er.Inbound.Remark
+		}
 	}
 	if er.Created {
-		res.Message = fmt.Sprintf("اینباند #%d به‌صورت خودکار در 3x-ui ساخته شد", er.InboundID)
+		res.Message = fmt.Sprintf("اینباند «%s» (#%d) به‌صورت خودکار در پنل %s ساخته شد", res.Remark, er.InboundID, panelLabel)
 	} else {
-		res.Message = fmt.Sprintf("اینباند #%d در 3x-ui پیدا شد", er.InboundID)
+		res.Message = fmt.Sprintf("اینباند «%s» (#%d) در پنل %s پیدا شد", res.Remark, er.InboundID, panelLabel)
 	}
 	if res.ClientAdded {
 		res.Message += " و کاربر تونل در آن ثبت شد"
 	}
+	now := time.Now().UTC().Format(time.RFC3339)
 	updated, ok := s.store.UpdateTunnel(t.ID, func(tt *model.Tunnel) {
 		if tt.EngineConfig == nil {
 			tt.EngineConfig = map[string]any{}
 		}
+		// Persist any Xray defaults generated for legacy tunnels so the share
+		// links and the inbound in the panel keep using the same keys.
+		for _, k := range []string{"uuid", "server_name", "short_id", "flow", "private_key", "public_key", "dest", "path"} {
+			if strings.TrimSpace(strVal(tt.EngineConfig[k])) == "" {
+				if v := strings.TrimSpace(strVal(t.EngineConfig[k])); v != "" {
+					tt.EngineConfig[k] = v
+				}
+			}
+		}
 		tt.EngineConfig["xui_managed"] = true
 		tt.EngineConfig["xui_inbound_id"] = er.InboundID
+		tt.EngineConfig["xui_inbound_remark"] = res.Remark
+		tt.EngineConfig["xui_tag"] = er.Tag
 		tt.EngineConfig["xui_client_email"] = spec.Email
-		tt.EngineConfig["xui_updated_at"] = time.Now().UTC().Format(time.RFC3339)
+		tt.EngineConfig["xui_domain"] = spec.Host
+		tt.EngineConfig["xui_updated_at"] = now
 		delete(tt.EngineConfig, "xui_last_error")
 		if newPort > 0 && newPort != tt.TargetPort {
 			tt.TargetPort = newPort
 		}
 	})
 	if !ok {
-		return t, res, errors.New("تونل برای ذخیره تنظیمات 3x-ui یافت نشد")
+		return t, res, errors.New("تونل برای ذخیره تنظیمات پنل یافت نشد")
 	}
 	return updated, res, nil
 }
@@ -753,24 +861,91 @@ func (s *Server) handleXUIEnsure(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if t.Engine != model.EngineXray {
-		writeErr(w, http.StatusBadRequest, "ساخت خودکار اینباند 3x-ui فقط برای تونل‌های Xray ممکن است")
+		writeErr(w, http.StatusBadRequest, "ساخت خودکار اینباند x-ui / 3x-ui فقط برای تونل‌های Xray ممکن است")
 		return
 	}
 	settings := s.store.Settings().XUI
 	if settings.URL == "" || settings.Username == "" || settings.Password == "" {
-		writeErr(w, http.StatusBadRequest, "ابتدا تنظیمات اتصال 3x-ui را در تنظیمات پنل ذخیره کنید")
+		writeErr(w, http.StatusBadRequest, "ابتدا تنظیمات اتصال x-ui / 3x-ui را در تنظیمات پنل ذخیره کنید")
 		return
 	}
 	s.opMu.Lock()
 	updated, res, err := s.ensureXUIForTunnel(r.Context(), t, settings)
 	s.opMu.Unlock()
 	if err != nil {
-		writeErr(w, http.StatusBadGateway, "ایجاد/یافتن اینباند در 3x-ui ناموفق بود: "+err.Error())
+		writeErr(w, http.StatusBadGateway, "ایجاد/یافتن اینباند در x-ui / 3x-ui ناموفق بود: "+err.Error())
 		return
 	}
 	s.audit(r, sessionFrom(r).User, "xui.ensure", updated.ID, res.Message)
 	v, _ := s.viewByID(updated.ID)
 	writeOK(w, map[string]any{"ok": true, "xui": res, "tunnel": v})
+}
+
+// handleXUIXrayStatus reports the Xray version installed on the panel and the
+// latest release the panel knows about.
+func (s *Server) handleXUIXrayStatus(w http.ResponseWriter, r *http.Request) {
+	c, _, err := s.xuiStoredClient()
+	if err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), 55*time.Second)
+	defer cancel()
+	st, err := c.GetXrayStatus(ctx)
+	if err != nil && (st == nil || (st.Current == "" && st.Latest == "" && len(st.Versions) == 0)) {
+		writeErr(w, http.StatusBadGateway, "دریافت وضعیت Xray از پنل "+c.PanelName()+" ناموفق بود: "+err.Error())
+		return
+	}
+	out := map[string]any{"panel": c.PanelName(), "xray": st}
+	if err != nil {
+		out["warning"] = err.Error()
+	}
+	writeOK(w, out)
+}
+
+// handleXUIXrayInstall asks the panel to download and install an Xray release
+// (the newest one known to the panel when no version is supplied).
+func (s *Server) handleXUIXrayInstall(w http.ResponseWriter, r *http.Request) {
+	in, ok := decodeOptionalJSON[struct {
+		Version string `json:"version"`
+	}](r, 4<<10)
+	if !ok {
+		writeErr(w, http.StatusBadRequest, "ساختار JSON درخواست نامعتبر است")
+		return
+	}
+	c, _, err := s.xuiStoredClient()
+	if err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	version := strings.TrimSpace(in.Version)
+	ctx, cancel := context.WithTimeout(r.Context(), 8*time.Minute)
+	defer cancel()
+	if version == "" {
+		st, lerr := c.GetXrayStatus(ctx)
+		if lerr != nil && (st == nil || st.Latest == "") {
+			writeErr(w, http.StatusBadGateway, "دریافت آخرین نسخه Xray از پنل "+c.PanelName()+" ناموفق بود: "+lerr.Error())
+			return
+		}
+		if st != nil {
+			version = st.Latest
+		}
+		if version == "" {
+			writeErr(w, http.StatusBadRequest, "نسخه Xray مشخص نشد؛ نسخه را دستی وارد کنید")
+			return
+		}
+	}
+	if !xuiXrayVersionRe.MatchString(version) {
+		writeErr(w, http.StatusBadRequest, "نسخه Xray نامعتبر است (نمونه: v26.12.31)")
+		return
+	}
+	if err := c.InstallXray(ctx, version); err != nil {
+		writeErr(w, http.StatusBadGateway, "نصب Xray در پنل "+c.PanelName()+" ناموفق بود: "+err.Error())
+		return
+	}
+	msg := fmt.Sprintf("Xray %s در پنل %s نصب/به‌روزرسانی شد", version, c.PanelName())
+	s.audit(r, sessionFrom(r).User, "xui.xray.install", version, msg)
+	writeOK(w, map[string]any{"ok": true, "panel": c.PanelName(), "version": version, "message": msg})
 }
 
 // decodeOptionalJSON decodes a JSON body if present. On malformed input it

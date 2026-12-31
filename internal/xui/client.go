@@ -21,7 +21,25 @@ import (
 	"speedvpntunell/internal/validate"
 )
 
-// Client is a 3x-ui panel API client
+// PanelKind identifies the x-ui family a panel belongs to.
+type PanelKind string
+
+const (
+	// PanelAuto means the family has not been detected yet.
+	PanelAuto PanelKind = ""
+	// Panel3XUI is MHSanaei/3x-ui (or a 3x-ui v2/v3 compatible fork) served
+	// under <webBasePath>/panel/api.
+	Panel3XUI PanelKind = "3x-ui"
+	// PanelXUI is alireza0/x-ui served under <webBasePath>/xui/API.
+	PanelXUI PanelKind = "x-ui"
+)
+
+// DefaultInboundRemark is the base name used for automatically created inbounds.
+const DefaultInboundRemark = "SpeedvpnNew"
+
+// Client is an x-ui / 3x-ui panel API client. It auto-detects which panel
+// family it is talking to and speaks either the /panel/api (3x-ui, including
+// the v3 CSRF token flow) or the /xui/API (alireza0 x-ui) dialect.
 type Client struct {
 	baseURL     string
 	username    string
@@ -31,9 +49,13 @@ type Client struct {
 	cookieJar   *cookiejar.Jar
 	lastLogin   time.Time
 	token       string
+	panel       PanelKind
+	csrf        string
+	hasCSRF     bool
 }
 
-// NewClient creates a new 3x-ui API client
+// NewClient creates a new x-ui / 3x-ui API client. Panel detection happens on
+// login, so callers do not need to know which panel family is on the other side.
 func NewClient(baseURL, username, password, webBasePath string) (*Client, error) {
 	if err := validate.URL(baseURL); err != nil {
 		return nil, fmt.Errorf("invalid base URL: %w", err)
@@ -46,7 +68,7 @@ func NewClient(baseURL, username, password, webBasePath string) (*Client, error)
 
 	jar, _ := cookiejar.New(nil)
 	transport := &http.Transport{
-		TLSClientConfig: &tls.Config{InsecureSkipVerify: true}, // 3x-ui often uses self-signed
+		TLSClientConfig: &tls.Config{InsecureSkipVerify: true}, // panels often use self-signed certificates
 		Proxy:           http.ProxyFromEnvironment,
 	}
 	client := &http.Client{
@@ -65,12 +87,73 @@ func NewClient(baseURL, username, password, webBasePath string) (*Client, error)
 	}, nil
 }
 
-// Login authenticates with the 3x-ui panel
-func (c *Client) Login(ctx context.Context) error {
-	if time.Since(c.lastLogin) < 5*time.Minute && c.token != "" {
-		return nil // cached session
-	}
+// PanelKind reports the detected panel family (PanelAuto before detection).
+func (c *Client) PanelKind() PanelKind { return c.panel }
 
+// PanelName returns a human readable panel family name.
+func (c *Client) PanelName() string {
+	if c.panel == PanelXUI {
+		return string(PanelXUI)
+	}
+	return string(Panel3XUI)
+}
+
+func (c *Client) resetSession() {
+	c.token = ""
+	c.csrf = ""
+	c.lastLogin = time.Time{}
+	jar, _ := cookiejar.New(nil)
+	c.cookieJar = jar
+	c.httpClient.Jar = jar
+}
+
+// fetchCSRFToken asks the panel for a session-bound CSRF token. 3x-ui v3
+// exposes GET <webBasePath>/csrf-token returning {success:true,obj:"<token>"}.
+// Older 3x-ui v2 and alireza0 x-ui do not have this route (they may answer
+// with their SPA HTML), which is reported as an error.
+func (c *Client) fetchCSRFToken(ctx context.Context) (string, error) {
+	reqURL := c.baseURL + c.webBasePath + "/csrf-token"
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, reqURL, nil)
+	if err != nil {
+		return "", err
+	}
+	req.Header.Set("Accept", "application/json")
+	resp, err := c.httpClient.Do(req)
+	if err != nil {
+		return "", err
+	}
+	defer resp.Body.Close()
+	body, _ := io.ReadAll(io.LimitReader(resp.Body, 32<<10))
+	if resp.StatusCode != http.StatusOK {
+		return "", fmt.Errorf("csrf token status %d", resp.StatusCode)
+	}
+	var out struct {
+		Success bool   `json:"success"`
+		Obj     string `json:"obj"`
+		Msg     string `json:"msg"`
+	}
+	if err := json.Unmarshal(body, &out); err != nil {
+		return "", errors.New("panel has no csrf-token endpoint")
+	}
+	if !out.Success || strings.TrimSpace(out.Obj) == "" {
+		return "", errors.New("panel did not return a csrf token")
+	}
+	return strings.TrimSpace(out.Obj), nil
+}
+
+type loginStatusError struct {
+	code int
+	msg  string
+}
+
+func (e *loginStatusError) Error() string {
+	if e.msg != "" {
+		return fmt.Sprintf("login failed with status %d: %s", e.code, e.msg)
+	}
+	return fmt.Sprintf("login failed with status %d", e.code)
+}
+
+func (c *Client) loginOnce(ctx context.Context, csrf string) error {
 	loginURL := c.baseURL + c.webBasePath + "/login"
 	payload := map[string]string{
 		"username": c.username,
@@ -84,6 +167,9 @@ func (c *Client) Login(ctx context.Context) error {
 	}
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Accept", "application/json")
+	if csrf != "" {
+		req.Header.Set("X-CSRF-Token", csrf)
+	}
 
 	resp, err := c.httpClient.Do(req)
 	if err != nil {
@@ -91,12 +177,13 @@ func (c *Client) Login(ctx context.Context) error {
 	}
 	defer resp.Body.Close()
 
+	raw, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
 	if resp.StatusCode != http.StatusOK {
-		return fmt.Errorf("login failed with status %d", resp.StatusCode)
+		return &loginStatusError{code: resp.StatusCode, msg: strings.TrimSpace(string(raw))}
 	}
 
 	var result model.XUILoginResponse
-	if err := json.NewDecoder(resp.Body).Decode(&result); err != nil {
+	if err := json.Unmarshal(raw, &result); err != nil {
 		return fmt.Errorf("decode login response: %w", err)
 	}
 
@@ -104,10 +191,10 @@ func (c *Client) Login(ctx context.Context) error {
 		return fmt.Errorf("login failed: %s", result.Msg)
 	}
 
-	// 3x-ui sets the session as an HTTP cookie (the JSON "obj" is usually
-	// null). Keep the cookie name/value so a fresh client can replay it even
-	// when the cookie jar does not match the request URL (for example when
-	// WebBasePath was configured separately from the base URL).
+	// Both panels set the session as an HTTP cookie ("x-ui" on alireza0 x-ui,
+	// "3x-ui" on 3x-ui). Keep the cookie name/value so a fresh client can
+	// replay it even when the cookie jar does not match the request URL (for
+	// example when WebBasePath was configured separately from the base URL).
 	c.token = ""
 	for _, ck := range resp.Cookies() {
 		if ck.Value == "" {
@@ -119,8 +206,112 @@ func (c *Client) Login(ctx context.Context) error {
 	if c.token == "" && result.Obj != "" {
 		c.token = "session=" + result.Obj
 	}
+	if c.token == "" {
+		if u, err := url.Parse(loginURL); err == nil {
+			for _, ck := range c.cookieJar.Cookies(u) {
+				if ck.Value != "" {
+					c.token = ck.Name + "=" + ck.Value
+					break
+				}
+			}
+		}
+	}
 	c.lastLogin = time.Now()
 	return nil
+}
+
+// Login authenticates with the panel and detects its family (x-ui or 3x-ui).
+func (c *Client) Login(ctx context.Context) error {
+	if time.Since(c.lastLogin) < 5*time.Minute && c.token != "" {
+		return nil // cached session
+	}
+
+	// 3x-ui v3 protects even /login with a CSRF token obtained from
+	// /csrf-token. Panels without that endpoint ignore the request.
+	tok, tokErr := c.fetchCSRFToken(ctx)
+	c.hasCSRF = tokErr == nil && tok != ""
+	c.csrf = tok
+
+	err := c.loginOnce(ctx, tok)
+	if err != nil {
+		var se *loginStatusError
+		if errors.As(err, &se) && (se.code == http.StatusForbidden || se.code == http.StatusUnauthorized) {
+			// Token may be missing or stale; refresh and retry once.
+			if tok2, e2 := c.fetchCSRFToken(ctx); e2 == nil && tok2 != "" {
+				c.hasCSRF = true
+				c.csrf = tok2
+			} else {
+				c.hasCSRF = false
+				c.csrf = ""
+			}
+			err = c.loginOnce(ctx, c.csrf)
+		}
+	}
+	if err != nil {
+		return err
+	}
+
+	// 3x-ui v3 clears the session on login, invalidating the pre-login CSRF
+	// token; fetch a fresh one bound to the authenticated session.
+	if c.hasCSRF {
+		if tok2, e2 := c.fetchCSRFToken(ctx); e2 == nil {
+			c.csrf = tok2
+		} else {
+			c.csrf = ""
+		}
+	}
+
+	if c.panel == PanelAuto {
+		c.panel = c.detectPanel(ctx)
+	}
+	return nil
+}
+
+// detectPanel probes the known API roots after login. 3x-ui answers
+// /panel/api/inbounds/list with a JSON API envelope; alireza0 x-ui (which
+// derives from 3x-ui v2) does not expose /panel/api and answers
+// /xui/API/inbounds/ instead.
+func (c *Client) detectPanel(ctx context.Context) PanelKind {
+	if c.hasCSRF {
+		return Panel3XUI
+	}
+	if c.probeAPIPath(ctx, http.MethodGet, "/panel/api/inbounds/list") {
+		return Panel3XUI
+	}
+	if c.probeAPIPath(ctx, http.MethodGet, "/xui/API/inbounds/") {
+		return PanelXUI
+	}
+	return Panel3XUI
+}
+
+func (c *Client) probeAPIPath(ctx context.Context, method, path string) bool {
+	full := c.baseURL + c.webBasePath + path
+	pctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	req, err := http.NewRequestWithContext(pctx, method, full, nil)
+	if err != nil {
+		return false
+	}
+	req.Header.Set("Accept", "application/json")
+	if c.token != "" && !c.hasJarSession(full) {
+		req.Header.Set("Cookie", c.token)
+	}
+	resp, err := c.httpClient.Do(req)
+	if err != nil {
+		return false
+	}
+	defer resp.Body.Close()
+	body, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+	if resp.StatusCode != http.StatusOK {
+		return false
+	}
+	var probe struct {
+		Success *bool `json:"success"`
+	}
+	if json.Unmarshal(body, &probe) != nil || probe.Success == nil {
+		return false
+	}
+	return true
 }
 
 // ensureLoggedIn ensures we have a valid session
@@ -131,42 +322,112 @@ func (c *Client) ensureLoggedIn(ctx context.Context) error {
 	return nil
 }
 
-// doRequest performs an authenticated request
+func (c *Client) apiPath(method, path string) string {
+	if c.panel == PanelXUI {
+		// alireza0 x-ui lists inbounds on /xui/API/inbounds/ (trailing slash);
+		// all other inbounds/server routes match the 3x-ui shape.
+		if method == http.MethodGet && path == "/inbounds/list" {
+			path = "/inbounds/"
+		}
+		return "/xui/API" + path
+	}
+	return "/panel/api" + path
+}
+
+// doRequest performs an authenticated request.
 func (c *Client) doRequest(ctx context.Context, method, path string, body interface{}) (*http.Response, error) {
+	return c.doRequestTimeout(ctx, method, path, body, 0)
+}
+
+// doRequestTimeout performs an authenticated request with a per-request
+// timeout override (0 keeps the client default).
+func (c *Client) doRequestTimeout(ctx context.Context, method, path string, body interface{}, timeout time.Duration) (*http.Response, error) {
+	return c.doRequestRetry(ctx, method, path, body, timeout, true)
+}
+
+func (c *Client) doRequestRetry(ctx context.Context, method, path string, body interface{}, timeout time.Duration, retry bool) (*http.Response, error) {
 	if err := c.ensureLoggedIn(ctx); err != nil {
 		return nil, err
 	}
 
-	var buf io.Reader
+	var reader io.Reader
 	if body != nil {
 		b, err := json.Marshal(body)
 		if err != nil {
 			return nil, err
 		}
-		buf = bytes.NewReader(b)
+		reader = bytes.NewReader(b)
 	}
 
-	url := c.baseURL + c.webBasePath + path
-	req, err := http.NewRequestWithContext(ctx, method, url, buf)
+	fullURL := c.baseURL + c.webBasePath + c.apiPath(method, path)
+	req, err := http.NewRequestWithContext(ctx, method, fullURL, reader)
 	if err != nil {
 		return nil, err
 	}
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Accept", "application/json")
-	if c.token != "" && !c.hasJarSession(url) {
+	if c.csrf != "" && method != http.MethodGet && method != http.MethodHead {
+		req.Header.Set("X-CSRF-Token", c.csrf)
+	}
+	if c.token != "" && !c.hasJarSession(fullURL) {
 		req.Header.Set("Cookie", c.token)
 	}
 
-	resp, err := c.httpClient.Do(req)
+	hc := c.httpClient
+	if timeout > 0 {
+		cp := *c.httpClient
+		cp.Timeout = timeout
+		hc = &cp
+	}
+	resp, err := hc.Do(req)
 	if err != nil {
 		return nil, err
 	}
 
-	// Handle session expiry
-	if resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden {
-		c.token = ""
-		c.lastLogin = time.Time{}
-		return nil, errors.New("session expired")
+	// Handle session expiry: re-login once and replay the request.
+	if resp.StatusCode == http.StatusUnauthorized {
+		msg, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
+		resp.Body.Close()
+		if retry {
+			c.resetSession()
+			if r2, e2 := c.doRequestRetry(ctx, method, path, body, timeout, false); e2 == nil {
+				return r2, nil
+			} else if e2 != nil {
+				return nil, e2
+			}
+		}
+		return nil, fmt.Errorf("session expired: %s", firstNonEmpty(strings.TrimSpace(string(msg)), "unauthorized"))
+	}
+
+	// 403 on 3x-ui v3 usually means the CSRF token is missing or rotated.
+	// Refresh it (and re-login if needed) and replay the request once.
+	if resp.StatusCode == http.StatusForbidden {
+		msg, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
+		resp.Body.Close()
+		var lastErr error
+		if retry {
+			if tok, terr := c.fetchCSRFToken(ctx); terr == nil && tok != "" {
+				c.csrf = tok
+				c.hasCSRF = true
+				r2, e2 := c.doRequestRetry(ctx, method, path, body, timeout, false)
+				if e2 == nil {
+					return r2, nil
+				}
+				lastErr = e2
+			}
+			if c.hasCSRF {
+				c.resetSession()
+				r2, e2 := c.doRequestRetry(ctx, method, path, body, timeout, false)
+				if e2 == nil {
+					return r2, nil
+				}
+				lastErr = e2
+			}
+		}
+		if lastErr != nil {
+			return nil, lastErr
+		}
+		return nil, fmt.Errorf("request forbidden: %s", firstNonEmpty(strings.TrimSpace(string(msg)), "forbidden"))
 	}
 
 	return resp, nil
@@ -181,11 +442,23 @@ func (c *Client) hasJarSession(rawURL string) bool {
 		return false
 	}
 	for _, ck := range c.cookieJar.Cookies(u) {
-		if ck.Name == "session" || ck.Name == "3x-ui" || ck.Value != "" {
+		if ck.Name == "session" || ck.Name == "3x-ui" || ck.Name == "x-ui" || ck.Value != "" {
 			return true
 		}
 	}
 	return false
+}
+
+func decodeAPIResponse(resp *http.Response) (*model.XUIAPIResponse, []byte, error) {
+	body, err := io.ReadAll(io.LimitReader(resp.Body, 16<<20))
+	if err != nil {
+		return nil, nil, err
+	}
+	var result model.XUIAPIResponse
+	if err := json.Unmarshal(body, &result); err != nil {
+		return nil, body, err
+	}
+	return &result, body, nil
 }
 
 // ──────────────────────────────────────────────────────────────
@@ -194,17 +467,16 @@ func (c *Client) hasJarSession(rawURL string) bool {
 
 // ListInbounds returns all inbounds
 func (c *Client) ListInbounds(ctx context.Context) ([]model.XUIInbound, error) {
-	resp, err := c.doRequest(ctx, "GET", "/panel/api/inbounds/list", nil)
+	resp, err := c.doRequest(ctx, "GET", "/inbounds/list", nil)
 	if err != nil {
 		return nil, err
 	}
 	defer resp.Body.Close()
 
-	var result model.XUIAPIResponse
-	if err := json.NewDecoder(resp.Body).Decode(&result); err != nil {
+	result, _, err := decodeAPIResponse(resp)
+	if err != nil {
 		return nil, err
 	}
-
 	if !result.Success {
 		return nil, fmt.Errorf("list inbounds failed: %s", result.Msg)
 	}
@@ -220,17 +492,16 @@ func (c *Client) ListInbounds(ctx context.Context) ([]model.XUIInbound, error) {
 
 // GetInbound returns a specific inbound by ID
 func (c *Client) GetInbound(ctx context.Context, id int64) (*model.XUIInbound, error) {
-	resp, err := c.doRequest(ctx, "GET", fmt.Sprintf("/panel/api/inbounds/get/%d", id), nil)
+	resp, err := c.doRequest(ctx, "GET", fmt.Sprintf("/inbounds/get/%d", id), nil)
 	if err != nil {
 		return nil, err
 	}
 	defer resp.Body.Close()
 
-	var result model.XUIAPIResponse
-	if err := json.NewDecoder(resp.Body).Decode(&result); err != nil {
+	result, _, err := decodeAPIResponse(resp)
+	if err != nil {
 		return nil, err
 	}
-
 	if !result.Success {
 		return nil, fmt.Errorf("get inbound failed: %s", result.Msg)
 	}
@@ -258,22 +529,21 @@ func (c *Client) AddInbound(ctx context.Context, inbound *model.XUIInbound) (int
 		"allocate":       inbound.Allocate,
 	}
 
-	resp, err := c.doRequest(ctx, "POST", "/panel/api/inbounds/add", payload)
+	resp, err := c.doRequest(ctx, "POST", "/inbounds/add", payload)
 	if err != nil {
 		return 0, err
 	}
 	defer resp.Body.Close()
 
-	var result model.XUIAPIResponse
-	if err := json.NewDecoder(resp.Body).Decode(&result); err != nil {
+	result, _, err := decodeAPIResponse(resp)
+	if err != nil {
 		return 0, err
 	}
-
 	if !result.Success {
 		return 0, fmt.Errorf("add inbound failed: %s", result.Msg)
 	}
 
-	// 3x-ui returns the created inbound object (legacy) or its numeric ID.
+	// Panels return the created inbound object or its numeric ID.
 	var id int64
 	switch v := result.Obj.(type) {
 	case float64:
@@ -285,6 +555,8 @@ func (c *Client) AddInbound(ctx context.Context, inbound *model.XUIInbound) (int
 	case map[string]interface{}:
 		if n, ok := v["id"].(float64); ok {
 			id = int64(n)
+		} else if n, ok := v["id"].(string); ok {
+			fmt.Sscanf(n, "%d", &id)
 		}
 	}
 	return id, nil
@@ -306,17 +578,16 @@ func (c *Client) UpdateInbound(ctx context.Context, id int64, inbound *model.XUI
 		"allocate":       inbound.Allocate,
 	}
 
-	resp, err := c.doRequest(ctx, "POST", fmt.Sprintf("/panel/api/inbounds/update/%d", id), payload)
+	resp, err := c.doRequest(ctx, "POST", fmt.Sprintf("/inbounds/update/%d", id), payload)
 	if err != nil {
 		return err
 	}
 	defer resp.Body.Close()
 
-	var result model.XUIAPIResponse
-	if err := json.NewDecoder(resp.Body).Decode(&result); err != nil {
+	result, _, err := decodeAPIResponse(resp)
+	if err != nil {
 		return err
 	}
-
 	if !result.Success {
 		return fmt.Errorf("update inbound failed: %s", result.Msg)
 	}
@@ -325,17 +596,16 @@ func (c *Client) UpdateInbound(ctx context.Context, id int64, inbound *model.XUI
 
 // DeleteInbound deletes an inbound
 func (c *Client) DeleteInbound(ctx context.Context, id int64) error {
-	resp, err := c.doRequest(ctx, "POST", fmt.Sprintf("/panel/api/inbounds/del/%d", id), nil)
+	resp, err := c.doRequest(ctx, "POST", fmt.Sprintf("/inbounds/del/%d", id), nil)
 	if err != nil {
 		return err
 	}
 	defer resp.Body.Close()
 
-	var result model.XUIAPIResponse
-	if err := json.NewDecoder(resp.Body).Decode(&result); err != nil {
+	result, _, err := decodeAPIResponse(resp)
+	if err != nil {
 		return err
 	}
-
 	if !result.Success {
 		return fmt.Errorf("delete inbound failed: %s", result.Msg)
 	}
@@ -362,53 +632,75 @@ func clientPayload(client *model.XUIClient) map[string]interface{} {
 	}
 }
 
-// AddClient adds a client to an inbound. It uses the 3x-ui v2 endpoint
-// (POST /panel/api/inbounds/addClient with id + JSON-encoded settings) and
-// falls back to the v3 /panel/api/clients/add endpoint when that route is gone.
+func v3ClientPayload(client *model.XUIClient, inboundID int64) map[string]interface{} {
+	return map[string]interface{}{
+		"client": map[string]interface{}{
+			"id":         client.ID,
+			"email":      client.Email,
+			"enable":     client.Enable,
+			"expiryTime": client.ExpiryTime,
+			"totalGB":    client.TotalGB,
+			"reset":      client.Reset,
+			"subId":      client.SubID,
+			"flow":       client.Flow,
+			"limitIp":    0,
+			"tgId":       0,
+			"comment":    "speedvpntunell",
+		},
+		"inboundIds": []int64{inboundID},
+	}
+}
+
+// AddClient adds a client to an inbound. Every panel supports the legacy
+// POST /inbounds/addClient endpoint with id + JSON-encoded settings. 3x-ui v3
+// removed that route and uses POST /clients/add with a nested client object,
+// which is tried as a fallback when the legacy route is missing.
 func (c *Client) AddClient(ctx context.Context, inboundID int64, client *model.XUIClient) error {
 	settingsBytes, _ := json.Marshal(map[string]interface{}{"clients": []map[string]interface{}{clientPayload(client)}})
 	payload := map[string]interface{}{
 		"id":       inboundID,
 		"settings": string(settingsBytes),
 	}
-	resp, err := c.doRequest(ctx, "POST", "/panel/api/inbounds/addClient", payload)
+	resp, err := c.doRequest(ctx, "POST", "/inbounds/addClient", payload)
 	if err != nil {
 		return err
 	}
-	body, _ := io.ReadAll(resp.Body)
+	legacyStatus := resp.StatusCode
+	result, body, derr := decodeAPIResponse(resp)
 	resp.Body.Close()
-	var result model.XUIAPIResponse
-	_ = json.Unmarshal(body, &result)
-	if resp.StatusCode == http.StatusOK && result.Success {
+	if legacyStatus == http.StatusOK && derr == nil && result.Success {
 		return nil
 	}
-	legacyErr := fmt.Errorf("add client failed: %s", firstNonEmpty(result.Msg, resp.Status))
+	legacyMsg := ""
+	if derr == nil && result != nil {
+		legacyMsg = result.Msg
+	}
+	if legacyMsg == "" && derr != nil {
+		legacyMsg = strings.TrimSpace(string(body))
+	}
+	legacyErr := fmt.Errorf("add client failed: %s", firstNonEmpty(legacyMsg, legacyStatusText(legacyStatus)))
 	// 3x-ui v3 removed addClient from the inbounds controller.
-	if resp.StatusCode == http.StatusNotFound || resp.StatusCode == http.StatusMethodNotAllowed {
-		v3Body := map[string]interface{}{
-			"email":      client.Email,
-			"id":         client.ID,
-			"flow":       client.Flow,
-			"enable":     client.Enable,
-			"expiryTime": client.ExpiryTime,
-			"totalGB":    client.TotalGB,
-			"subId":      client.SubID,
-			"inboundIds": []int64{inboundID},
-		}
-		v3Resp, v3Err := c.doRequest(ctx, "POST", "/panel/api/clients/add", v3Body)
+	if legacyStatus == http.StatusNotFound || legacyStatus == http.StatusMethodNotAllowed {
+		v3Resp, v3Err := c.doRequest(ctx, "POST", "/clients/add", v3ClientPayload(client, inboundID))
 		if v3Err == nil {
 			defer v3Resp.Body.Close()
-			var v3Result model.XUIAPIResponse
-			_ = json.NewDecoder(v3Resp.Body).Decode(&v3Result)
-			if v3Resp.StatusCode == http.StatusOK && v3Result.Success {
+			v3Result, _, v3Derr := decodeAPIResponse(v3Resp)
+			if v3Resp.StatusCode == http.StatusOK && v3Derr == nil && v3Result.Success {
 				return nil
 			}
-			if v3Result.Msg != "" {
+			if v3Derr == nil && v3Result.Msg != "" {
 				return fmt.Errorf("add client failed: %s", v3Result.Msg)
 			}
 		}
 	}
 	return legacyErr
+}
+
+func legacyStatusText(code int) string {
+	if code == 0 {
+		return "unknown error"
+	}
+	return "HTTP " + strconv.Itoa(code)
 }
 
 // GetClient gets a client from an inbound by email
@@ -434,15 +726,16 @@ func (c *Client) GetClient(ctx context.Context, inboundID int64, email string) (
 	return nil, fmt.Errorf("client not found: %s", email)
 }
 
-// UpdateClient updates a client in an inbound (3x-ui v2 endpoint, with a v3
-// fallback).
+// UpdateClient updates a client in an inbound.
 func (c *Client) UpdateClient(ctx context.Context, inboundID int64, client *model.XUIClient) error {
 	return c.UpdateClientByID(ctx, inboundID, client.ID, client)
 }
 
 // UpdateClientByID replaces the client whose current UUID is oldClientID with
-// the supplied payload. 3x-ui v2 identifies the client by its previous UUID in
-// the URL, so rotating a tunnel's UUID requires passing the old one here.
+// the supplied payload. The legacy endpoint (v2 x-ui/3x-ui and alireza0 x-ui)
+// identifies the client by its previous UUID in the URL, so rotating a
+// tunnel's UUID requires passing the old one here. 3x-ui v3 identifies clients
+// by email and updates them through /clients/update/{email}.
 func (c *Client) UpdateClientByID(ctx context.Context, inboundID int64, oldClientID string, client *model.XUIClient) error {
 	if strings.TrimSpace(oldClientID) == "" {
 		oldClientID = client.ID
@@ -452,39 +745,51 @@ func (c *Client) UpdateClientByID(ctx context.Context, inboundID int64, oldClien
 		"id":       inboundID,
 		"settings": string(settingsBytes),
 	}
-	// v2 looks the client up by its UUID in the URL path.
-	resp, err := c.doRequest(ctx, "POST", "/panel/api/inbounds/updateClient/"+url.PathEscape(oldClientID), payload)
+	resp, err := c.doRequest(ctx, "POST", "/inbounds/updateClient/"+url.PathEscape(oldClientID), payload)
 	if err != nil {
 		return err
 	}
-	body, _ := io.ReadAll(resp.Body)
+	legacyStatus := resp.StatusCode
+	result, body, derr := decodeAPIResponse(resp)
 	resp.Body.Close()
-	var result model.XUIAPIResponse
-	_ = json.Unmarshal(body, &result)
-	if resp.StatusCode == http.StatusOK && result.Success {
+	if legacyStatus == http.StatusOK && derr == nil && result.Success {
 		return nil
 	}
-	legacyErr := fmt.Errorf("update client failed: %s", firstNonEmpty(result.Msg, resp.Status))
-	if resp.StatusCode == http.StatusNotFound || resp.StatusCode == http.StatusMethodNotAllowed {
-		v3Body := map[string]interface{}{
-			"email":      client.Email,
+	legacyMsg := ""
+	if derr == nil && result != nil {
+		legacyMsg = result.Msg
+	}
+	if legacyMsg == "" && derr != nil {
+		legacyMsg = strings.TrimSpace(string(body))
+	}
+	legacyErr := fmt.Errorf("update client failed: %s", firstNonEmpty(legacyMsg, legacyStatusText(legacyStatus)))
+	if legacyStatus == http.StatusNotFound || legacyStatus == http.StatusMethodNotAllowed {
+		email := strings.TrimSpace(client.Email)
+		if email == "" {
+			return legacyErr
+		}
+		body := map[string]interface{}{
 			"id":         client.ID,
+			"email":      client.Email,
 			"flow":       client.Flow,
 			"enable":     client.Enable,
 			"expiryTime": client.ExpiryTime,
 			"totalGB":    client.TotalGB,
 			"subId":      client.SubID,
-			"inboundIds": []int64{inboundID},
+			"reset":      client.Reset,
+			"limitIp":    0,
+			"tgId":       0,
+			"comment":    "speedvpntunell",
 		}
-		v3Resp, v3Err := c.doRequest(ctx, "POST", "/panel/api/clients/update", v3Body)
+		path := "/clients/update/" + url.PathEscape(email) + "?inboundIds=" + strconv.FormatInt(inboundID, 10)
+		v3Resp, v3Err := c.doRequest(ctx, "POST", path, body)
 		if v3Err == nil {
 			defer v3Resp.Body.Close()
-			var v3Result model.XUIAPIResponse
-			_ = json.NewDecoder(v3Resp.Body).Decode(&v3Result)
-			if v3Resp.StatusCode == http.StatusOK && v3Result.Success {
+			v3Result, _, v3Derr := decodeAPIResponse(v3Resp)
+			if v3Resp.StatusCode == http.StatusOK && v3Derr == nil && v3Result.Success {
 				return nil
 			}
-			if v3Result.Msg != "" {
+			if v3Derr == nil && v3Result.Msg != "" {
 				return fmt.Errorf("update client failed: %s", v3Result.Msg)
 			}
 		}
@@ -492,30 +797,46 @@ func (c *Client) UpdateClientByID(ctx context.Context, inboundID int64, oldClien
 	return legacyErr
 }
 
-// DeleteClient removes a client from an inbound.
+// DeleteClient removes a client from an inbound. clientID is the client UUID
+// (v2 and alireza0 x-ui). 3x-ui v3 deletes by email, which is looked up from
+// the inbound when the legacy route is unavailable.
 func (c *Client) DeleteClient(ctx context.Context, inboundID int64, clientID string) error {
-	resp, err := c.doRequest(ctx, "POST", fmt.Sprintf("/panel/api/inbounds/%d/delClient/%s", inboundID, url.PathEscape(clientID)), nil)
+	resp, err := c.doRequest(ctx, "POST", fmt.Sprintf("/inbounds/%d/delClient/%s", inboundID, url.PathEscape(clientID)), nil)
 	if err != nil {
 		return err
 	}
-	body, _ := io.ReadAll(resp.Body)
+	legacyStatus := resp.StatusCode
+	result, body, derr := decodeAPIResponse(resp)
 	resp.Body.Close()
-	var result model.XUIAPIResponse
-	_ = json.Unmarshal(body, &result)
-	if resp.StatusCode == http.StatusOK && result.Success {
+	if legacyStatus == http.StatusOK && derr == nil && result.Success {
 		return nil
 	}
-	legacyErr := fmt.Errorf("delete client failed: %s", firstNonEmpty(result.Msg, resp.Status))
-	if resp.StatusCode == http.StatusNotFound || resp.StatusCode == http.StatusMethodNotAllowed {
-		// v3 deletes by client UUID: DELETE /panel/api/clients/del with {"id": ...}
-		v3Body := map[string]interface{}{"id": clientID}
-		v3Resp, v3Err := c.doRequest(ctx, "DELETE", "/panel/api/clients/del", v3Body)
-		if v3Err == nil {
-			defer v3Resp.Body.Close()
-			var v3Result model.XUIAPIResponse
-			_ = json.NewDecoder(v3Resp.Body).Decode(&v3Result)
-			if v3Resp.StatusCode == http.StatusOK && v3Result.Success {
-				return nil
+	legacyMsg := ""
+	if derr == nil && result != nil {
+		legacyMsg = result.Msg
+	}
+	if legacyMsg == "" && derr != nil {
+		legacyMsg = strings.TrimSpace(string(body))
+	}
+	legacyErr := fmt.Errorf("delete client failed: %s", firstNonEmpty(legacyMsg, legacyStatusText(legacyStatus)))
+	if legacyStatus == http.StatusNotFound || legacyStatus == http.StatusMethodNotAllowed {
+		email := ""
+		if inb, gerr := c.GetInbound(ctx, inboundID); gerr == nil {
+			for _, cl := range parseInboundClients(inb.Settings) {
+				if strField(cl, "id") == clientID {
+					email = strField(cl, "email")
+					break
+				}
+			}
+		}
+		if email != "" {
+			v3Resp, v3Err := c.doRequest(ctx, "POST", "/clients/del/"+url.PathEscape(email), nil)
+			if v3Err == nil {
+				defer v3Resp.Body.Close()
+				v3Result, _, v3Derr := decodeAPIResponse(v3Resp)
+				if v3Resp.StatusCode == http.StatusOK && v3Derr == nil && v3Result.Success {
+					return nil
+				}
 			}
 		}
 	}
@@ -537,17 +858,16 @@ func firstNonEmpty(vals ...string) string {
 
 // GetInboundStats gets traffic stats for an inbound
 func (c *Client) GetInboundStats(ctx context.Context, inboundID int64) (*model.XUIInboundStats, error) {
-	resp, err := c.doRequest(ctx, "GET", fmt.Sprintf("/panel/api/inbounds/get/%d", inboundID), nil)
+	resp, err := c.doRequest(ctx, "GET", fmt.Sprintf("/inbounds/get/%d", inboundID), nil)
 	if err != nil {
 		return nil, err
 	}
 	defer resp.Body.Close()
 
-	var result model.XUIAPIResponse
-	if err := json.NewDecoder(resp.Body).Decode(&result); err != nil {
+	result, _, err := decodeAPIResponse(resp)
+	if err != nil {
 		return nil, err
 	}
-
 	if !result.Success {
 		return nil, fmt.Errorf("get inbound stats failed: %s", result.Msg)
 	}
@@ -562,17 +882,16 @@ func (c *Client) GetInboundStats(ctx context.Context, inboundID int64) (*model.X
 
 // GetSystemStats gets system-wide stats
 func (c *Client) GetSystemStats(ctx context.Context) (map[string]interface{}, error) {
-	resp, err := c.doRequest(ctx, "GET", "/panel/api/server/status", nil)
+	resp, err := c.doRequest(ctx, "GET", "/server/status", nil)
 	if err != nil {
 		return nil, err
 	}
 	defer resp.Body.Close()
 
-	var result model.XUIAPIResponse
-	if err := json.NewDecoder(resp.Body).Decode(&result); err != nil {
+	result, _, err := decodeAPIResponse(resp)
+	if err != nil {
 		return nil, err
 	}
-
 	if !result.Success {
 		return nil, fmt.Errorf("get system stats failed: %s", result.Msg)
 	}
@@ -581,6 +900,176 @@ func (c *Client) GetSystemStats(ctx context.Context) (map[string]interface{}, er
 	statsBytes, _ := json.Marshal(result.Obj)
 	json.Unmarshal(statsBytes, &stats)
 	return stats, nil
+}
+
+// ──────────────────────────────────────────────────────────────
+// Xray Version Management
+// ──────────────────────────────────────────────────────────────
+
+// XrayStatus reports the panel's Xray version state.
+type XrayStatus struct {
+	Current  string   `json:"current,omitempty"`
+	Latest   string   `json:"latest,omitempty"`
+	Outdated bool     `json:"outdated"`
+	Versions []string `json:"versions"`
+}
+
+// GetXrayVersions lists Xray-core release tags known to the panel (newest
+// first as returned by the panel's GitHub lookup).
+func (c *Client) GetXrayVersions(ctx context.Context) ([]string, error) {
+	resp, err := c.doRequestTimeout(ctx, "GET", "/server/getXrayVersion", nil, 45*time.Second)
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+
+	result, _, err := decodeAPIResponse(resp)
+	if err != nil {
+		return nil, err
+	}
+	if !result.Success {
+		return nil, fmt.Errorf("get xray versions failed: %s", result.Msg)
+	}
+	var versions []string
+	raw, _ := json.Marshal(result.Obj)
+	if err := json.Unmarshal(raw, &versions); err != nil {
+		return nil, fmt.Errorf("decode xray versions: %w", err)
+	}
+	// Normalise tags to v-prefixed form and drop blanks.
+	out := make([]string, 0, len(versions))
+	for _, v := range versions {
+		v = strings.TrimSpace(v)
+		if v == "" {
+			continue
+		}
+		if !strings.HasPrefix(v, "v") && !strings.HasPrefix(v, "V") {
+			v = "v" + v
+		}
+		out = append(out, v)
+	}
+	return out, nil
+}
+
+// GetXrayStatus combines the installed Xray version (from server/status) with
+// the release list exposed by the panel.
+func (c *Client) GetXrayStatus(ctx context.Context) (*XrayStatus, error) {
+	st := &XrayStatus{Versions: []string{}}
+	if stats, err := c.GetSystemStats(ctx); err == nil {
+		if x, ok := stats["xray"].(map[string]any); ok {
+			if v, ok := x["version"].(string); ok {
+				st.Current = strings.TrimSpace(v)
+			}
+		}
+	}
+	versions, err := c.GetXrayVersions(ctx)
+	if err != nil {
+		return st, err
+	}
+	st.Versions = versions
+	for _, v := range versions {
+		if st.Latest == "" || CompareVersions(v, st.Latest) > 0 {
+			st.Latest = v
+		}
+	}
+	if st.Current == "" {
+		// Legacy panels report only a bare version without "v".
+		st.Current = ""
+	}
+	st.Outdated = st.Current != "" && st.Latest != "" && CompareVersions(st.Current, st.Latest) < 0
+	return st, nil
+}
+
+// InstallXray asks the panel to download and install the given Xray release
+// tag (for example v26.12.31) and restart Xray.
+func (c *Client) InstallXray(ctx context.Context, version string) error {
+	version = strings.TrimSpace(version)
+	if version == "" {
+		return errors.New("xray version is required")
+	}
+	resp, err := c.doRequestTimeout(ctx, "POST", "/server/installXray/"+url.PathEscape(version), nil, 5*time.Minute)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+
+	result, _, derr := decodeAPIResponse(resp)
+	if derr != nil {
+		return derr
+	}
+	if !result.Success {
+		return fmt.Errorf("install xray failed: %s", firstNonEmpty(result.Msg, "panel rejected the version"))
+	}
+	return nil
+}
+
+// RestartXray asks the panel to restart its Xray service.
+func (c *Client) RestartXray(ctx context.Context) error {
+	resp, err := c.doRequestTimeout(ctx, "POST", "/server/restartXrayService", nil, 45*time.Second)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	result, _, derr := decodeAPIResponse(resp)
+	if derr != nil {
+		return derr
+	}
+	if !result.Success {
+		return fmt.Errorf("restart xray failed: %s", result.Msg)
+	}
+	return nil
+}
+
+// CompareVersions compares two version strings (with or without a leading
+// "v"). It returns -1 if a < b, 0 if equal and 1 if a > b. Only the numeric
+// dot-separated core is compared, which matches Xray-core release tags such
+// as "v26.12.31".
+func CompareVersions(a, b string) int {
+	pa := versionParts(a)
+	pb := versionParts(b)
+	n := len(pa)
+	if len(pb) > n {
+		n = len(pb)
+	}
+	for i := 0; i < n; i++ {
+		var x, y int
+		if i < len(pa) {
+			x = pa[i]
+		}
+		if i < len(pb) {
+			y = pb[i]
+		}
+		if x < y {
+			return -1
+		}
+		if x > y {
+			return 1
+		}
+	}
+	return 0
+}
+
+func versionParts(v string) []int {
+	v = strings.TrimSpace(v)
+	v = strings.TrimPrefix(strings.TrimPrefix(v, "v"), "V")
+	if i := strings.IndexAny(v, "-+ "); i >= 0 {
+		v = v[:i]
+	}
+	parts := strings.Split(v, ".")
+	out := make([]int, 0, len(parts))
+	for _, p := range parts {
+		// Keep leading digits only ("31rc1" -> 31); ignore non-numeric suffixes.
+		end := 0
+		for end < len(p) && p[end] >= '0' && p[end] <= '9' {
+			end++
+		}
+		if end == 0 {
+			out = append(out, 0)
+			continue
+		}
+		n, _ := strconv.Atoi(p[:end])
+		out = append(out, n)
+	}
+	return out
 }
 
 // ──────────────────────────────────────────────────────────────
@@ -623,27 +1112,31 @@ type RealityConfig struct {
 	SpiderX    string
 }
 
-// InboundSpec describes the VLESS+REALITY inbound to locate or create in 3x-ui.
+// InboundSpec describes the VLESS+REALITY inbound to locate or create in the panel.
 type InboundSpec struct {
-	PreferredID int64  // explicit inbound ID from settings (0 = auto)
-	Tag         string // our tag (may be rewritten by 3x-ui v2)
-	Remark      string // remark used to find our own inbound on v2
-	Port        int
-	Protocol    string
-	Email       string
-	ClientUUID  string
-	Flow        string
-	SubID       string
-	XHTTP       bool
-	Path        string
-	Host        string
-	Mode        string
-	SNI         string
-	Dest        string
-	PrivateKey  string
-	PublicKey   string
-	ShortID     string
-	SpiderX     string
+	PreferredID int64 // explicit inbound ID from settings/config (0 = auto)
+	// PreferredOwned marks PreferredID as an inbound previously created for this
+	// tunnel (persisted xui_inbound_id), so it is updated in place even if the
+	// operator renamed it in the panel.
+	PreferredOwned bool
+	Tag            string // our tag (may be rewritten by the panel)
+	Remark         string // remark used to find/create our own inbound
+	Port           int
+	Protocol       string
+	Email          string
+	ClientUUID     string
+	Flow           string
+	SubID          string
+	XHTTP          bool
+	Path           string
+	Host           string
+	Mode           string
+	SNI            string
+	Dest           string
+	PrivateKey     string
+	PublicKey      string
+	ShortID        string
+	SpiderX        string
 }
 
 // EnsureResult reports what EnsureInbound found or created.
@@ -655,6 +1148,10 @@ type EnsureResult struct {
 	ClientEmail string            `json:"client_email"`
 	ClientID    string            `json:"client_id"`
 	ClientAdded bool              `json:"client_added"`
+	Remark      string            `json:"remark,omitempty"`
+	Tag         string            `json:"tag,omitempty"`
+	Port        int               `json:"port,omitempty"`
+	Panel       string            `json:"panel,omitempty"`
 }
 
 func clientFromSpec(spec InboundSpec) map[string]interface{} {
@@ -738,13 +1235,12 @@ func buildVLESSInbound(spec InboundSpec, clients []map[string]interface{}) (*mod
 			host = spec.SNI
 		}
 		stream["network"] = "xhttp"
+		// Keep the inbound xhttpSettings to the fields Xray's server side and
+		// both panels accept; client-side knobs belong in share-link extras.
 		stream["xhttpSettings"] = map[string]interface{}{
-			"host":              host,
-			"path":              path,
-			"mode":              mode,
-			"headerType":        "none",
-			"maxUploadSize":     1000000,
-			"minUploadInterval": 30,
+			"host": host,
+			"path": path,
+			"mode": mode,
 		}
 	} else {
 		stream["network"] = "tcp"
@@ -813,10 +1309,66 @@ func sameJSON(a, b string) bool {
 	return bytes.Equal(ab, bb)
 }
 
+// freshInboundRemark returns base if no existing inbound uses it, otherwise
+// base+"2", base+"3", ... so duplicate names never collide.
+func freshInboundRemark(base string, existing []model.XUIInbound) string {
+	base = strings.TrimSpace(base)
+	if base == "" {
+		base = DefaultInboundRemark
+	}
+	used := make(map[string]bool, len(existing))
+	for _, inb := range existing {
+		used[strings.TrimSpace(inb.Remark)] = true
+	}
+	if !used[base] {
+		return base
+	}
+	for i := 2; i < 100000; i++ {
+		cand := fmt.Sprintf("%s%d", base, i)
+		if !used[cand] {
+			return cand
+		}
+	}
+	return base + "-" + randutil.Hex(4)
+}
+
+// freshInboundTag returns a unique panel tag (3x-ui v3 enforces unique tags).
+func freshInboundTag(base string, existing []model.XUIInbound) string {
+	base = strings.TrimSpace(base)
+	if base == "" {
+		base = "speedvpn-" + randutil.Hex(6)
+	}
+	used := make(map[string]bool, len(existing))
+	for _, inb := range existing {
+		used[strings.TrimSpace(inb.Tag)] = true
+	}
+	if !used[base] {
+		return base
+	}
+	for i := 2; i < 100000; i++ {
+		cand := fmt.Sprintf("%s-%d", base, i)
+		if !used[cand] {
+			return cand
+		}
+	}
+	return base + "-" + randutil.Hex(4)
+}
+
+func isInboundNameConflict(err error) bool {
+	if err == nil {
+		return false
+	}
+	msg := strings.ToLower(err.Error())
+	return strings.Contains(msg, "remark") || strings.Contains(msg, "duplicate") ||
+		strings.Contains(msg, "already exist") || strings.Contains(msg, "already exist") ||
+		strings.Contains(msg, "tag") || strings.Contains(msg, "unique constraint")
+}
+
 // EnsureInbound locates the inbound belonging to a tunnel (by explicit ID, tag
-// or remark) or creates it automatically in 3x-ui, then makes sure the tunnel's
-// client exists inside it with the matching UUID/flow. This is the fallback that
-// keeps tunnel creation working when the configured inbound is missing.
+// or remark) or creates it automatically in the panel, then makes sure the
+// tunnel's client exists inside it with the matching UUID/flow. New inbounds
+// use the base remark (SpeedvpnNew); when that name is already taken by
+// another inbound a numbered name (SpeedvpnNew2, SpeedvpnNew3, ...) is chosen.
 func (c *Client) EnsureInbound(ctx context.Context, spec InboundSpec) (*EnsureResult, error) {
 	if spec.Port < 1 || spec.Port > 65535 {
 		return nil, errors.New("invalid inbound port")
@@ -827,13 +1379,14 @@ func (c *Client) EnsureInbound(ctx context.Context, spec InboundSpec) (*EnsureRe
 	if spec.SubID == "" {
 		spec.SubID = "svp" + randutil.Hex(8)
 	}
-	res := &EnsureResult{ClientEmail: spec.Email, ClientID: spec.ClientUUID}
+	res := &EnsureResult{ClientEmail: spec.Email, ClientID: spec.ClientUUID, Panel: c.PanelName()}
 
 	inbounds, err := c.ListInbounds(ctx)
 	if err != nil {
 		return nil, err
 	}
 	var found *model.XUIInbound
+	owned := false
 	if spec.PreferredID > 0 {
 		for i := range inbounds {
 			if inbounds[i].ID == spec.PreferredID {
@@ -846,80 +1399,137 @@ func (c *Client) EnsureInbound(ctx context.Context, spec InboundSpec) (*EnsureRe
 				found = inb
 			}
 		}
+		if found != nil {
+			owned = spec.PreferredOwned ||
+				(spec.Tag != "" && found.Tag == spec.Tag) ||
+				(spec.Remark != "" && found.Remark == spec.Remark)
+		}
 	}
-	owned := false
-	if found == nil {
+	if found == nil && spec.Tag != "" {
 		for i := range inbounds {
-			match := (spec.Tag != "" && inbounds[i].Tag == spec.Tag) ||
-				(spec.Remark != "" && inbounds[i].Remark == spec.Remark)
-			if match {
+			if inbounds[i].Tag == spec.Tag {
 				found = &inbounds[i]
 				owned = true
 				break
 			}
 		}
-	} else if found.Remark == spec.Remark || found.Tag == spec.Tag {
-		owned = true
 	}
-
-	desired, err := buildVLESSInbound(spec, nil)
-	if err != nil {
-		return nil, err
-	}
-	desiredClient := clientFromSpec(spec)
-
 	if found == nil {
-		// Fallback: create the missing inbound automatically.
-		desired.Tag = spec.Tag
-		id, aerr := c.AddInbound(ctx, desired)
-		if aerr != nil {
-			// Last resort: maybe another process created it concurrently.
-			list2, lerr := c.ListInbounds(ctx)
-			if lerr == nil {
-				for i := range list2 {
-					if (spec.Tag != "" && list2[i].Tag == spec.Tag) || (spec.Remark != "" && list2[i].Remark == spec.Remark) {
-						found = &list2[i]
+		// Panels rewrite the tag (inbound-<id>/inbound-<port>) and several
+		// tunnels may share the base remark (SpeedvpnNew, SpeedvpnNew2, ...),
+		// so the reliable owner marker is the tunnel's client inside the
+		// inbound: its unique email (svp-<tunnel>) or its UUID. A bare remark
+		// match is intentionally not enough (it could steal another tunnel's
+		// inbound and cross-wire its port/keys).
+		for i := range inbounds {
+			if inboundHasSpecClient(&inbounds[i], spec) {
+				found = &inbounds[i]
+				owned = true
+				break
+			}
+		}
+	}
+
+	// Create the inbound when no owned/shared inbound was found, picking a
+	// fresh remark (SpeedvpnNew, SpeedvpnNew2, ...) and tag.
+	if found == nil {
+		baseRemark := strings.TrimSpace(spec.Remark)
+		if baseRemark == "" {
+			baseRemark = DefaultInboundRemark
+		}
+		var lastErr error
+		for attempt := 0; attempt < 5 && found == nil; attempt++ {
+			createSpec := spec
+			createSpec.Remark = freshInboundRemark(baseRemark, inbounds)
+			createSpec.Tag = freshInboundTag(spec.Tag, inbounds)
+			desired, berr := buildVLESSInbound(createSpec, nil)
+			if berr != nil {
+				return nil, berr
+			}
+			id, aerr := c.AddInbound(ctx, desired)
+			if aerr != nil {
+				lastErr = aerr
+				// Maybe another process created it concurrently, or the panel
+				// rejected the name/tag as duplicate: re-list and retry.
+				list2, lerr := c.ListInbounds(ctx)
+				if lerr != nil {
+					return nil, aerr
+				}
+				inbounds = list2
+				for i := range inbounds {
+					if (createSpec.Tag != "" && inbounds[i].Tag == createSpec.Tag) ||
+						(createSpec.Remark != "" && inbounds[i].Remark == createSpec.Remark) {
+						found = &inbounds[i]
+						owned = true
 						break
 					}
 				}
-			}
-			if found == nil {
-				return nil, aerr
-			}
-		} else {
-			if id == 0 {
-				list2, _ := c.ListInbounds(ctx)
-				for i := range list2 {
-					if (spec.Tag != "" && list2[i].Tag == spec.Tag) || (spec.Remark != "" && list2[i].Remark == spec.Remark) {
-						id = list2[i].ID
-						found = &list2[i]
-						break
-					}
+				if found != nil {
+					break
 				}
-			}
-			if found == nil {
-				if inb, gerr := c.GetInbound(ctx, id); gerr == nil && inb != nil && inb.ID > 0 {
-					found = inb
+				if !isInboundNameConflict(aerr) {
+					return nil, aerr
 				}
+				continue
 			}
-			if found == nil && id > 0 {
-				found = &model.XUIInbound{ID: id, Port: spec.Port, Protocol: desired.Protocol, Tag: desired.Tag, Remark: spec.Remark, Settings: desired.Settings, StreamSettings: desired.StreamSettings}
-			}
+			spec.Remark = createSpec.Remark
+			spec.Tag = createSpec.Tag
 			res.Created = true
+			if id > 0 {
+				for i := range inbounds {
+					if inbounds[i].ID == id {
+						found = &inbounds[i]
+						break
+					}
+				}
+				if found == nil {
+					if inb, gerr := c.GetInbound(ctx, id); gerr == nil && inb != nil && inb.ID > 0 {
+						found = inb
+					}
+				}
+				if found == nil {
+					found = &model.XUIInbound{ID: id, Port: spec.Port, Protocol: desired.Protocol, Tag: desired.Tag, Remark: desired.Remark, Settings: desired.Settings, StreamSettings: desired.StreamSettings}
+				}
+			} else {
+				list2, lerr := c.ListInbounds(ctx)
+				if lerr == nil {
+					inbounds = list2
+					for i := range inbounds {
+						if (createSpec.Tag != "" && inbounds[i].Tag == createSpec.Tag) ||
+							(createSpec.Remark != "" && inbounds[i].Remark == createSpec.Remark) {
+							found = &inbounds[i]
+							break
+						}
+					}
+				}
+				if found == nil {
+					found = &model.XUIInbound{Port: spec.Port, Protocol: desired.Protocol, Tag: desired.Tag, Remark: desired.Remark, Settings: desired.Settings, StreamSettings: desired.StreamSettings}
+				}
+			}
+		}
+		if found == nil {
+			if lastErr != nil {
+				return nil, lastErr
+			}
+			return nil, errors.New("panel did not return the created inbound")
 		}
 	}
 
 	if found == nil {
-		return nil, errors.New("3x-ui did not return the created inbound")
+		return nil, errors.New("x-ui/3x-ui did not return the created inbound")
 	}
 	res.Inbound = found
 	res.InboundID = found.ID
+	res.Remark = found.Remark
+	res.Tag = found.Tag
+	res.Port = found.Port
 
 	// Tunnel-owned inbounds follow the tunnel's current port/stream settings.
 	if owned {
 		existingClients := parseInboundClients(found.Settings)
 		merged := make([]map[string]interface{}, 0, len(existingClients)+1)
 		replaced := false
+		desiredClient := clientFromSpec(spec)
 		for _, cl := range existingClients {
 			if strField(cl, "email") == spec.Email {
 				merged = append(merged, desiredClient)
@@ -931,18 +1541,30 @@ func (c *Client) EnsureInbound(ctx context.Context, spec InboundSpec) (*EnsureRe
 		if !replaced {
 			merged = append(merged, desiredClient)
 		}
-		desiredMerged, berr := buildVLESSInbound(spec, merged)
+		ownedSpec := spec
+		if strings.TrimSpace(found.Remark) != "" {
+			ownedSpec.Remark = found.Remark
+		} else if strings.TrimSpace(ownedSpec.Remark) == "" {
+			ownedSpec.Remark = DefaultInboundRemark
+		}
+		if strings.TrimSpace(found.Tag) != "" {
+			ownedSpec.Tag = found.Tag
+		} else if strings.TrimSpace(ownedSpec.Tag) == "" {
+			ownedSpec.Tag = freshInboundTag(spec.Tag, inbounds)
+		}
+		desiredMerged, berr := buildVLESSInbound(ownedSpec, merged)
 		if berr != nil {
 			return nil, berr
 		}
 		desiredMerged.ID = found.ID
 		desiredMerged.Tag = found.Tag
 		if desiredMerged.Tag == "" {
-			desiredMerged.Tag = spec.Tag
+			desiredMerged.Tag = ownedSpec.Tag
 		}
 		changed := found.Port != desiredMerged.Port ||
 			!sameJSON(found.StreamSettings, desiredMerged.StreamSettings) ||
-			found.Protocol != desiredMerged.Protocol
+			found.Protocol != desiredMerged.Protocol ||
+			(found.Remark == "" && desiredMerged.Remark != "")
 		if changed {
 			if uerr := c.UpdateInbound(ctx, found.ID, desiredMerged); uerr != nil {
 				return nil, uerr
@@ -951,6 +1573,9 @@ func (c *Client) EnsureInbound(ctx context.Context, spec InboundSpec) (*EnsureRe
 			found = desiredMerged
 			res.Inbound = found
 		}
+		res.Remark = found.Remark
+		res.Tag = found.Tag
+		res.Port = found.Port
 	}
 
 	// Ensure the client exists with the tunnel's UUID and flow.
@@ -1000,6 +1625,20 @@ func (c *Client) EnsureInbound(ctx context.Context, spec InboundSpec) (*EnsureRe
 	return res, nil
 }
 
+// inboundHasSpecClient reports whether the inbound already contains the
+// tunnel's client (matched by email or by UUID).
+func inboundHasSpecClient(inb *model.XUIInbound, spec InboundSpec) bool {
+	for _, cl := range parseInboundClients(inb.Settings) {
+		if spec.Email != "" && strField(cl, "email") == spec.Email {
+			return true
+		}
+		if spec.ClientUUID != "" && strField(cl, "id") == spec.ClientUUID {
+			return true
+		}
+	}
+	return false
+}
+
 func strField(m map[string]interface{}, key string) string {
 	if v, ok := m[key]; ok {
 		if s, ok := v.(string); ok {
@@ -1020,7 +1659,7 @@ func generateUUID() string {
 	return fmt.Sprintf("%x-%x-%x-%x-%x", b[0:4], b[4:6], b[6:8], b[8:10], b[10:16])
 }
 
-// ParseClientID extracts the 3x-ui client identifier from a path/query value and
+// ParseClientID extracts the client identifier from a path/query value and
 // validates its shape (UUID or printable token without path separators).
 func ParseClientID(s string) bool {
 	s = strings.TrimSpace(s)

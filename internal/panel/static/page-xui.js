@@ -1,4 +1,4 @@
-/* 3x-ui integration page: connection settings, auto-inbound status and inbound/client management */
+/* x-ui / 3x-ui integration page: connection settings, auto-inbound status and inbound/client management */
 (function () {
   'use strict';
   var S = window.SVP;
@@ -46,23 +46,23 @@
     var x = st || {};
     var hasPass = x.has_password === true;
     return '<div class="card">' +
-      '<div class="card-title"><h3>اتصال به پنل 3x-ui</h3><span class="hint">' + (x.enabled ? '<span class="badge ok">فعال</span>' : '<span class="badge idle">غیرفعال</span>') + '</span></div>' +
+      '<div class="card-title"><h3>اتصال به پنل x-ui / 3x-ui</h3><span class="hint">' + (x.enabled ? '<span class="badge ok">فعال</span>' : '<span class="badge idle">غیرفعال</span>') + '</span></div>' +
       '<form id="xui-settings-form" novalidate>' +
       '<div class="form-grid">' +
-      '<label class="field full"><span>آدرس پنل 3x-ui *</span>' +
+      '<label class="field full"><span>آدرس پنل x-ui / 3x-ui *</span>' +
       '<input type="text" name="url" class="ltr" dir="ltr" value="' + S.esc(x.url || '') + '" placeholder="http://SERVER_IP:2053 یا https://panel.example.com">' +
       '<small class="hint">اگر آدرس را همراه با مسیر مخفی پنل وارد کنید (مثلاً <span class="mono">http://IP:2053/secret</span>)، مسیر به‌صورت خودکار جدا می‌شود.</small></label>' +
       '<label class="field"><span>نام کاربری *</span><input type="text" name="username" class="ltr" dir="ltr" autocomplete="off" value="' + S.esc(x.username || '') + '" placeholder="admin"></label>' +
       '<label class="field"><span>رمز عبور ' + (hasPass ? '' : '*') + '</span>' +
-      '<input type="password" name="password" class="ltr" dir="ltr" autocomplete="new-password" value="" placeholder="' + (hasPass ? 'ذخیره شده — برای تغییر وارد کنید' : 'رمز عبور پنل 3x-ui') + '">' +
+      '<input type="password" name="password" class="ltr" dir="ltr" autocomplete="new-password" value="" placeholder="' + (hasPass ? 'ذخیره شده — برای تغییر وارد کنید' : 'رمز عبور پنل x-ui / 3x-ui') + '">' +
       '<small class="hint">' + (hasPass ? 'رمز فعلی ذخیره شده است و نمایش داده نمی‌شود؛ خالی بگذارید تا تغییر نکند.' : 'رمز فقط روی سرور ایران ذخیره می‌شود و در پاسخ‌های API برگردانده نمی‌شود.') + '</small></label>' +
-      '<label class="field"><span>مسیر پایه پنل (Web Base Path)</span><input type="text" name="web_base_path" class="ltr" dir="ltr" value="' + S.esc(x.web_base_path || '') + '" placeholder="خالی = بدون مسیر (یا مسیر داخل URL)"><small class="hint">مسیر مخفی پنل 3x-ui؛ فقط حروف انگلیسی، عدد، - _ / (مثلاً secret یا xui).</small></label>' +
-      '<label class="field"><span>دامنه/هاست XHTTP (اختیاری)</span><input type="text" name="domain" class="ltr" dir="ltr" value="' + S.esc(x.domain || '') + '" placeholder="مثلاً iran.example.com"><small class="hint">در اینباند XHTTP به‌عنوان host استفاده می‌شود؛ خالی = دامنه SNI تونل.</small></label>' +
+      '<label class="field"><span>مسیر پایه پنل (Web Base Path)</span><input type="text" name="web_base_path" class="ltr" dir="ltr" value="' + S.esc(x.web_base_path || '') + '" placeholder="خالی = بدون مسیر (یا مسیر داخل URL)"><small class="hint">مسیر مخفی پنل x-ui / 3x-ui؛ فقط حروف انگلیسی، عدد، - _ / (مثلاً secret یا xui).</small></label>' +
+      '<label class="field"><span>دامنه/هاست XHTTP (اختیاری)</span><input type="text" name="domain" class="ltr" dir="ltr" value="' + S.esc(x.domain || '') + '" placeholder="خالی = تشخیص خودکار"><small class="hint">در اینباند XHTTP به‌عنوان host استفاده می‌شود؛ خالی بماند تا به‌صورت خودکار از اینباند موجود، دامنه پنل یا SNI تونل تشخیص داده شود.</small></label>' +
       '<label class="field"><span>شناسه اینباند پیش‌فرض (اختیاری)</span><input type="number" name="inbound_id" min="0" value="' + S.esc(String(x.inbound_id || 0)) + '"><small class="hint">۰ = خودکار. اگر مقدار بدهید، اولین تونل Xray از این اینباند استفاده/به‌روزرسانی می‌کند؛ تونل‌های بعدی اینباند مستقل خودشان را می‌سازند.</small></label>' +
       '<div class="field full"><span>پروتکل اینباند خودکار</span><span class="mono">VLESS + REALITY (TCP یا XHTTP)</span>' +
       '<small class="hint">ساخت خودکار فقط VLESS + REALITY را پشتیبانی می‌کند؛ کلیدها، UUID، پورت و Short ID از خود تونل Xray گرفته می‌شوند تا لینک‌های کلاینت بدون تغییر کار کنند.</small></div>' +
       '<div class="field full row">' +
-      '<label class="check"><input type="checkbox" name="enabled"' + (flagOn(x.enabled) ? ' checked' : '') + '> اتصال به 3x-ui فعال باشد</label>' +
+      '<label class="check"><input type="checkbox" name="enabled"' + (flagOn(x.enabled) ? ' checked' : '') + '> اتصال به x-ui / 3x-ui فعال باشد</label>' +
       '<label class="check"><input type="checkbox" name="auto_create"' + (flagOn(x.auto_create) ? ' checked' : '') + '> ساخت/یافتن خودکار اینباند هنگام راه‌اندازی تونل Xray</label>' +
       '</div></div>' +
       '<div class="form-error" id="xui-settings-err" hidden></div>' +
@@ -70,7 +70,7 @@
       '<button type="submit" class="btn btn-primary">' + S.icon('check') + ' ذخیره تنظیمات</button>' +
       '<button type="button" class="btn btn-ghost" id="xui-test-btn">تست اتصال</button>' +
       '</div>' +
-      '<div class="form-note mt-12">وقتی «ساخت خودکار» فعال باشد، هنگام راه‌اندازی هر تونل Xray ابتدا اینباند متناظر (بر اساس شناسه ذخیره‌شده، Tag یا Remark) در 3x-ui پیدا یا ساخته می‌شود و کاربر تونل با همان UUID داخل آن ثبت می‌شود؛ سپس Xray داخلی سرور خارج اجرا نمی‌شود چون 3x-ui خودش پورت را روی <span class="mono">0.0.0.0</span> گوش می‌دهد. اگر 3x-ui در دسترس نباشد، تونل با هشدار به Xray داخلی برمی‌گردد.</div>' +
+      '<div class="form-note mt-12">وقتی «ساخت خودکار» فعال باشد، هنگام راه‌اندازی هر تونل Xray ابتدا اینباند متناظر (بر اساس شناسه ذخیره‌شده، Tag یا Remark) در پنل x-ui یا 3x-ui پیدا یا ساخته می‌شود؛ نام اینباندهای جدید به‌ترتیب <span class="mono">SpeedvpnNew</span>، <span class="mono">SpeedvpnNew2</span>، … است و کاربر تونل با همان UUID داخل آن ثبت می‌شود. سپس Xray داخلی سرور خارج اجرا نمی‌شود چون پنل خودش پورت را روی <span class="mono">0.0.0.0</span> گوش می‌دهد. اگر پنل در دسترس نباشد، تونل تازه با هشدار به Xray داخلی برمی‌گردد و تونلی که قبلاً مدیریت پنل بوده مدیریت‌شده می‌ماند.</div>' +
       '</form>' +
       '</div>';
   }
@@ -79,15 +79,15 @@
     var xray = (tunnels || []).filter(function (t) { return t.engine === 'xray'; });
     var body;
     if (!xray.length) {
-      body = '<div class="form-note">هنوز تونل Xray ساخته نشده است. از صفحه <a href="#/tunnels">تونل‌ها</a> یک تونل Xray بسازید؛ هنگام راه‌اندازی، اینباند آن به‌صورت خودکار در 3x-ui ساخته یا پیدا می‌شود.</div>';
+      body = '<div class="form-note">هنوز تونل Xray ساخته نشده است. از صفحه <a href="#/tunnels">تونل‌ها</a> یک تونل Xray بسازید؛ هنگام راه‌اندازی، اینباند آن به‌صورت خودکار در x-ui / 3x-ui ساخته یا پیدا می‌شود.</div>';
     } else {
       var rows = xray.map(function (t) {
         var managed = t.xui_managed === true;
         var status = managed
-          ? '<span class="badge ok">مدیریت 3x-ui</span>'
+          ? '<span class="badge ok">مدیریت x-ui / 3x-ui</span>'
           : (t.xui_last_error ? '<span class="badge err">Xray داخلی (fallback)</span>' : '<span class="badge plain">Xray داخلی</span>');
         var err = t.xui_last_error
-          ? '<div class="small" style="color:#fca5a5;margin-top:6px">آخرین خطای 3x-ui: ' + S.esc(t.xui_last_error) + '</div>'
+          ? '<div class="small" style="color:#fca5a5;margin-top:6px">آخرین خطای x-ui / 3x-ui: ' + S.esc(t.xui_last_error) + '</div>'
           : '';
         return '<div class="card" style="margin-bottom:10px">' +
           '<div class="row" style="justify-content:space-between;flex-wrap:wrap;gap:8px">' +
@@ -102,7 +102,7 @@
           err +
           '</div>';
       }).join('');
-      body = rows + '<div class="form-note">دکمه «ساخت/یافتن اینباند» همین حالا اینباند تونل را در 3x-ui می‌سازد یا به‌روزرسانی می‌کند و وضعیت مدیریت 3x-ui را ذخیره می‌کند.</div>';
+      body = rows + '<div class="form-note">دکمه «ساخت/یافتن اینباند» همین حالا اینباند تونل را در x-ui / 3x-ui می‌سازد یا به‌روزرسانی می‌کند و وضعیت مدیریت x-ui / 3x-ui را ذخیره می‌کند.</div>';
     }
     return '<div class="card mt-20">' +
       '<div class="card-title"><h3>وضعیت تونل‌های Xray و اینباند خودکار</h3><span class="hint">' + S.fa(xray.length) + ' تونل Xray</span></div>' +
@@ -158,39 +158,39 @@
 
   function inboundsCard(data) {
     var hasConn = data.settings && data.settings.url && data.settings.username && data.settings.has_password;
-    var head = '<div class="card-title"><h3>اینباندها و کاربران 3x-ui</h3>' +
+    var head = '<div class="card-title"><h3>اینباندها و کاربران x-ui / 3x-ui</h3>' +
       '<span class="row" style="gap:8px"><button type="button" class="btn btn-ghost btn-sm" data-xui-refresh>' + S.icon('refresh') + ' تازه‌سازی</button></span></div>';
     if (!hasConn) {
       return '<div class="card mt-20">' + head +
-        '<div class="form-note">ابتدا آدرس، نام کاربری و رمز عبور 3x-ui را در فرم بالا وارد و ذخیره کنید. بعد از آن می‌توانید اینباندها و کاربران را ببینید یا اینباند جدید بسازید.</div></div>';
+        '<div class="form-note">ابتدا آدرس، نام کاربری و رمز عبور x-ui / 3x-ui را در فرم بالا وارد و ذخیره کنید. بعد از آن می‌توانید اینباندها و کاربران را ببینید یا اینباند جدید بسازید.</div></div>';
     }
     var body = '';
     if (data.inboundsError) {
-      body += S.errorBanner('دریافت اینباندها از 3x-ui ناموفق بود: ' + data.inboundsError);
+      body += S.errorBanner('دریافت اینباندها از x-ui / 3x-ui ناموفق بود: ' + data.inboundsError);
     }
     var inbounds = data.inbounds || [];
     if (data.inboundsError) {
       // keep builder hidden when the panel is unreachable
     } else if (!inbounds.length) {
-      body += '<div class="form-note">هیچ اینباندی در 3x-ui یافت نشد. یا «ساخت/یافتن خودکار» را فعال کنید و یک تونل Xray را راه‌اندازی کنید، یا از فرم زیر یک اینباند دستی بسازید.</div>';
+      body += '<div class="form-note">هیچ اینباندی در x-ui / 3x-ui یافت نشد. یا «ساخت/یافتن خودکار» را فعال کنید و یک تونل Xray را راه‌اندازی کنید، یا از فرم زیر یک اینباند دستی بسازید.</div>';
     } else {
       body += inbounds.map(inboundCard).join('');
     }
-    body += '<details class="acc mt-12"><summary>ساخت اینباند جدید VLESS + REALITY در 3x-ui</summary><div class="acc-body">' +
+    body += '<details class="acc mt-12"><summary>ساخت اینباند جدید VLESS + REALITY در x-ui / 3x-ui</summary><div class="acc-body">' +
       '<form id="xui-build-form" novalidate>' +
       '<div class="form-grid">' +
       '<label class="field"><span>پورت *</span><input type="number" name="port" min="1" max="65535" required placeholder="مثلاً 10443"></label>' +
       '<label class="field"><span>نام / Remark *</span><input type="text" name="remark" maxlength="120" required placeholder="مثلاً Tunnel Germany"></label>' +
       '<label class="field"><span>دامنه SNI *</span><input type="text" name="sni" class="ltr" dir="ltr" required value="www.cloudflare.com" placeholder="www.cloudflare.com"></label>' +
       '<label class="field"><span>Dest (اختیاری)</span><input type="text" name="dest" class="ltr" dir="ltr" placeholder="خالی = SNI:443"></label>' +
-      '<label class="field full"><span>کلید خصوصی Reality (private_key) *</span><input type="password" name="private_key" class="ltr" dir="ltr" autocomplete="off" required placeholder="خروجی xray x25519"><small class="hint">کلیدهای Reality را با دستور <span class="mono">xray x25519</span> روی سرور بسازید؛ کلید خصوصی فقط به 3x-ui ارسال می‌شود و در پاسخ‌های این صفحه نمایش داده نمی‌شود.</small></label>' +
+      '<label class="field full"><span>کلید خصوصی Reality (private_key) *</span><input type="password" name="private_key" class="ltr" dir="ltr" autocomplete="off" required placeholder="خروجی xray x25519"><small class="hint">کلیدهای Reality را با دستور <span class="mono">xray x25519</span> روی سرور بسازید؛ کلید خصوصی فقط به x-ui / 3x-ui ارسال می‌شود و در پاسخ‌های این صفحه نمایش داده نمی‌شود.</small></label>' +
       '<label class="field"><span>Short ID *</span><input type="text" name="short_id" class="ltr" dir="ltr" required value="' + randomHex(8) + '"><small class="hint">هگز با طول زوج (حداقل ۲ رقم، معمولاً ۸ رقم).</small></label>' +
       '<label class="field"><span>ایمیل کاربر اول (اختیاری)</span><input type="text" name="email" class="ltr" dir="ltr" placeholder="خالی = svp-xxxxxx"></label>' +
       '<div class="field full row"><label class="check"><input type="checkbox" name="xhttp"> استفاده از XHTTP (دانلود مستقیم)</label></div>' +
       '<label class="field"><span>مسیر XHTTP</span><input type="text" name="path" class="ltr" dir="ltr" value="/xhttp" placeholder="/xhttp"><small class="hint">فقط وقتی XHTTP فعال است استفاده می‌شود.</small></label>' +
       '<label class="field"><span>حالت XHTTP</span><select name="mode"><option value="stream-up">stream-up</option><option value="auto">auto</option><option value="packet-up">packet-up</option></select></label>' +
       '<label class="field"><span>Tag (اختیاری)</span><input type="text" name="tag" class="ltr" dir="ltr" placeholder="خالی = speedvpn-remark"></label>' +
-      '<div class="field full"><button type="submit" class="btn btn-primary">' + S.icon('plus') + ' ساخت اینباند در 3x-ui</button></div>' +
+      '<div class="field full"><button type="submit" class="btn btn-primary">' + S.icon('plus') + ' ساخت اینباند در x-ui / 3x-ui</button></div>' +
       '</div>' +
       '<div class="form-error" id="xui-build-err" hidden></div>' +
       '</form>' +
@@ -199,22 +199,47 @@
     return '<div class="card mt-20">' + head + body + '</div>';
   }
 
+  function xrayCard(data) {
+    var hasConn = data.settings && data.settings.url && data.settings.username && data.settings.has_password;
+    if (!hasConn) return '';
+    var info = data.xray || {};
+    var xr = info.xray || {};
+    var cur = xr.current || '';
+    var latest = xr.latest || '';
+    var outdated = xr.outdated === true;
+    var head = '<div class="card-title"><h3>نسخه Xray پنل ' + S.esc(info.panel || 'x-ui / 3x-ui') + '</h3>' +
+      (outdated ? '<span class="badge err">به‌روزرسانی موجود است</span>' : (latest ? '<span class="badge ok">آخرین نسخه</span>' : '')) + '</div>';
+    var html = '<div class="card mt-20">' + head;
+    if (data.xrayError) {
+      html += '<div class="form-note">دریافت نسخه Xray ناموفق بود: ' + S.esc(data.xrayError) + '</div>';
+    } else {
+      html += '<div class="small" style="line-height:2">' +
+        '<div>نسخه نصب‌شده: <span class="mono">' + S.esc(cur || 'نامشخص') + '</span></div>' +
+        '<div>آخرین نسخه موجود: <span class="mono">' + S.esc(latest || 'نامشخص') + '</span></div>' +
+        '</div>';
+      if (info.warning) html += '<div class="form-note mt-8">هشدار: ' + S.esc(info.warning) + '</div>';
+      html += '<div class="row mt-12"><button type="button" class="btn btn-primary btn-sm" id="xui-xray-install"' + (latest ? '' : ' disabled') + '>' + S.icon('refresh') + ' نصب/به‌روزرسانی آخرین Xray' + (latest ? ' (' + S.esc(latest) + ')' : '') + '</button></div>' +
+        '<div class="form-note mt-8">نصب Xray از طریق API خود پنل انجام می‌شود و پنل پس از آن سرویس Xray را راه‌اندازی مجدد می‌کند.</div>';
+    }
+    return html + '</div>';
+  }
+
   function pageHtml(data) {
-    return S.pageHead('پنل 3x-ui', 'اتصال امن به پنل 3x-ui، ساخت خودکار اینباند برای تونل‌های Xray و مدیریت اینباندها و کاربران.') +
+    return S.pageHead('پنل x-ui / 3x-ui', 'اتصال امن به پنل x-ui / 3x-ui، ساخت خودکار اینباند برای تونل‌های Xray و مدیریت اینباندها و کاربران.') +
       S.dryBanner() +
       '<div class="grid grid-2" style="align-items:start">' +
       settingsCard(data.settings) +
-      '<div>' + tunnelsCard(data.tunnels) +
+      '<div>' + xrayCard(data) + tunnelsCard(data.tunnels) +
       '<div class="card mt-20"><div class="card-title"><h3>ساخت خودکار اینباند چگونه کار می‌کند؟</h3></div>' +
       '<ol class="small" style="line-height:2;margin:0;padding-right:18px;color:#cbd5e1">' +
-      '<li>آدرس، نام کاربری و رمز پنل 3x-ui را وارد کنید و «تست اتصال» و سپس «ذخیره تنظیمات» را بزنید.</li>' +
+      '<li>آدرس، نام کاربری و رمز پنل x-ui / 3x-ui را وارد کنید و «تست اتصال» و سپس «ذخیره تنظیمات» را بزنید.</li>' +
       '<li>گزینه‌های «اتصال فعال» و «ساخت/یافتن خودکار» را روشن کنید.</li>' +
       '<li>یک تونل با موتور Xray بسازید و آن را راه‌اندازی کنید.</li>' +
-      '<li>پنل ابتدا اینباند را با شناسه ذخیره‌شده، Tag یا Remark پیدا می‌کند؛ اگر نبود با پورت، UUID، کلیدهای Reality و تنظیمات XHTTP همان تونل می‌سازد و کاربر را داخلش ثبت می‌کند.</li>' +
-      '<li>Xray داخلی سرور خارج دیگر اجرا نمی‌شود (3x-ui خودش پورت را گوش می‌دهد) و تونل با برچسب «مدیریت 3x-ui» نمایش داده می‌شود.</li>' +
-      '<li>اگر اتصال به 3x-ui برقرار نشود، هشدار نمایش داده می‌شود، خطا در فیلد <span class="mono">xui_last_error</span> می‌ماند و Xray داخلی سرور خارج جایگزین می‌شود.</li>' +
+      '<li>پنل ابتدا اینباند را با شناسه ذخیره‌شده، Tag یا Remark پیدا می‌کند؛ اگر نبود با پورت، UUID، کلیدهای Reality و تنظیمات XHTTP همان تونل و نام خودکار SpeedvpnNew (و در صورت تکراری بودن SpeedvpnNew2، SpeedvpnNew3، …) می‌سازد و کاربر را داخلش ثبت می‌کند. دامنه XHTTP هم در صورت خالی بودن به‌صورت خودکار تشخیص داده می‌شود.</li>' +
+      '<li>Xray داخلی سرور خارج دیگر اجرا نمی‌شود (x-ui / 3x-ui خودش پورت را گوش می‌دهد) و تونل با برچسب «مدیریت x-ui / 3x-ui» نمایش داده می‌شود.</li>' +
+      '<li>اگر اتصال به x-ui / 3x-ui برقرار نشود، هشدار نمایش داده می‌شود، خطا در فیلد <span class="mono">xui_last_error</span> می‌ماند و برای تونلی که هنوز مدیریت پنل نبوده Xray داخلی سرور خارج جایگزین می‌شود.</li>' +
       '</ol>' +
-      '<div class="form-note mt-12">نکته: تنظیمات فایروال پورت اینباند باید در سرور خارج باز باشد؛ همچنین 3x-ui باید روی همان سرور خارجی نصب باشد که نود پنل به آن اشاره می‌کند. این صفحه از API عمومی 3x-ui (نسخه‌های 2.x و 3.x تا حد امکان) استفاده می‌کند.</div>' +
+      '<div class="form-note mt-12">نکته: تنظیمات فایروال پورت اینباند باید در سرور خارج باز باشد؛ همچنین x-ui / 3x-ui باید روی همان سرور خارجی نصب باشد که نود پنل به آن اشاره می‌کند. این صفحه نوع پنل (x-ui ساخت alireza0 یا 3x-ui ساخت MHSanaei) را خودکار تشخیص می‌دهد و از API عمومی نسخه‌های 2.x و 3.x تا حد امکان استفاده می‌کند.</div>' +
       '</div></div>' +
       '</div>' +
       inboundsCard(data);
@@ -243,7 +268,18 @@
   P.xui = {
     render: function (root) {
       var alive = true;
-      var state = { settings: null, tunnels: [], inbounds: [], inboundsError: '' };
+      var state = { settings: null, tunnels: [], inbounds: [], inboundsError: '', xray: null, xrayError: '' };
+
+      function loadXray() {
+        if (!state.settings || !state.settings.url || !state.settings.username || !state.settings.has_password) return Promise.resolve();
+        return S.api('/xui/xray/versions').then(function (r) {
+          state.xray = r || null;
+          state.xrayError = '';
+        }, function (e) {
+          state.xray = null;
+          state.xrayError = e.message || 'خطای ناشناخته';
+        });
+      }
 
       function load() {
         return Promise.all([
@@ -256,12 +292,17 @@
           state.tunnels = (res[1] && res[1].tunnels) || [];
           state.inbounds = [];
           state.inboundsError = '';
+          state.xray = null;
+          state.xrayError = '';
           if (state.settings.url && state.settings.username && state.settings.has_password) {
-            return S.api('/xui/inbounds').then(function (r) {
-              state.inbounds = (r && r.inbounds) || [];
-            }, function (e) {
-              state.inboundsError = e.message || 'خطای ناشناخته';
-            });
+            return Promise.all([
+              S.api('/xui/inbounds').then(function (r) {
+                state.inbounds = (r && r.inbounds) || [];
+              }, function (e) {
+                state.inboundsError = e.message || 'خطای ناشناخته';
+              }),
+              loadXray()
+            ]);
           }
         }).then(function () {
           if (!alive) return;
@@ -289,16 +330,16 @@
           var btn = form.querySelector('button[type="submit"]');
           if (err) err.hidden = true;
           var payload = settingsPayload(formValues(form));
-          if (!payload.url) { if (err) { err.textContent = 'آدرس پنل 3x-ui را وارد کنید.'; err.hidden = false; } return; }
+          if (!payload.url) { if (err) { err.textContent = 'آدرس پنل x-ui / 3x-ui را وارد کنید.'; err.hidden = false; } return; }
           S.busy(btn, true, 'در حال ذخیره…');
           S.api('/xui/settings', { method: 'PUT', body: payload }).then(function () {
             if (!alive) return;
-            S.toast('تنظیمات 3x-ui ذخیره شد.', 'ok');
+            S.toast('تنظیمات x-ui / 3x-ui ذخیره شد.', 'ok');
             load();
           }, function (e) {
             if (!alive) return;
             S.busy(btn, false);
-            if (err) { err.textContent = e.message || 'ذخیره تنظیمات 3x-ui ناموفق بود'; err.hidden = false; }
+            if (err) { err.textContent = e.message || 'ذخیره تنظیمات x-ui / 3x-ui ناموفق بود'; err.hidden = false; }
           });
           return;
         }
@@ -333,7 +374,7 @@
           S.busy(bbtn, true, 'در حال ساخت…');
           S.api('/xui/inbounds', { method: 'POST', body: { build: build } }).then(function (r) {
             if (!alive) return;
-            S.toast('اینباند #' + ((r && r.id) || '') + ' در 3x-ui ساخته شد.', 'ok');
+            S.toast('اینباند #' + ((r && r.id) || '') + ' در x-ui / 3x-ui ساخته شد.', 'ok');
             reloadInbounds().then(function () {
               if (!alive) return;
               root.innerHTML = pageHtml(state);
@@ -382,24 +423,24 @@
           var form = document.getElementById('xui-settings-form');
           if (!form) return;
           var payload = settingsPayload(formValues(form));
-          if (!payload.url) { S.toast('ابتدا آدرس پنل 3x-ui را وارد کنید.', 'warn'); return; }
+          if (!payload.url) { S.toast('ابتدا آدرس پنل x-ui / 3x-ui را وارد کنید.', 'warn'); return; }
           var testErr = document.getElementById('xui-settings-err');
           if (testErr) testErr.hidden = true;
           S.busy(btn, true, 'در حال تست…');
           S.api('/xui/test', { method: 'POST', body: payload }).then(function (r) {
             if (!alive) return;
             S.busy(btn, false);
-            S.toast((r && r.message) || 'اتصال به 3x-ui برقرار است.', 'ok', 6500);
+            S.toast((r && r.message) || 'اتصال به x-ui / 3x-ui برقرار است.', 'ok', 6500);
           }, function (e) {
             if (!alive) return;
             S.busy(btn, false);
-            if (testErr) { testErr.textContent = e.message || 'تست اتصال به 3x-ui ناموفق بود'; testErr.hidden = false; }
+            if (testErr) { testErr.textContent = e.message || 'تست اتصال به x-ui / 3x-ui ناموفق بود'; testErr.hidden = false; }
           });
           return;
         }
         if (btn.hasAttribute('data-xui-refresh')) {
           S.busy(btn, true, '');
-          reloadInbounds().then(function () {
+          Promise.all([reloadInbounds(), loadXray()]).then(function () {
             if (!alive) return;
             root.innerHTML = pageHtml(state);
             S.toast('لیست اینباندها تازه‌سازی شد.', 'ok', 2200);
@@ -410,12 +451,35 @@
           });
           return;
         }
+        if (btn.id === 'xui-xray-install') {
+          var xrInfo = (state.xray && state.xray.xray) || {};
+          var ver = xrInfo.latest || '';
+          if (!ver) { S.toast('نسخه‌ای برای نصب مشخص نشد.', 'warn'); return; }
+          S.confirmDlg({
+            title: 'نصب/به‌روزرسانی Xray در پنل',
+            message: 'نسخه ' + ver + ' از Xray-core روی پنل نصب شود؟ سرویس Xray پنل پس از نصب راه‌اندازی مجدد می‌شود و اتصال‌های فعال برای لحظه‌ای قطع می‌شوند.',
+            ok: 'نصب Xray'
+          }).then(function (ok) {
+            if (!ok || !alive) return;
+            S.busy(btn, true, 'در حال نصب Xray…');
+            S.api('/xui/xray/install', { method: 'POST', body: { version: ver } }).then(function (r) {
+              if (!alive) return;
+              S.toast((r && r.message) || ('Xray ' + ver + ' نصب شد.'), 'ok', 6500);
+              load();
+            }, function (e) {
+              if (!alive) return;
+              S.busy(btn, false);
+              S.toast(e.message || 'نصب Xray ناموفق بود', 'err', 9000);
+            });
+          });
+          return;
+        }
         if (btn.hasAttribute('data-xui-delete-inbound')) {
           var id = btn.getAttribute('data-xui-delete-inbound');
           var remark = btn.getAttribute('data-xui-remark') || id;
           S.confirmDlg({
-            title: 'حذف اینباند از 3x-ui',
-            message: 'اینباند «' + remark + '» (# ' + id + ') از پنل 3x-ui حذف شود؟ کاربران متصل به آن قطع می‌شوند و این عمل قابل بازگشت نیست.',
+            title: 'حذف اینباند از x-ui / 3x-ui',
+            message: 'اینباند «' + remark + '» (# ' + id + ') از پنل x-ui / 3x-ui حذف شود؟ کاربران متصل به آن قطع می‌شوند و این عمل قابل بازگشت نیست.',
             ok: 'حذف اینباند', danger: true
           }).then(function (ok) {
             if (!ok || !alive) return;
@@ -467,7 +531,7 @@
           S.api('/xui/ensure', { method: 'POST', body: { tunnel_id: tid } }).then(function (r) {
             if (!alive) return;
             var xr = (r && r.xui) || {};
-            S.toast(xr.message || 'اینباند تونل در 3x-ui آماده شد.', 'ok', 6500);
+            S.toast(xr.message || 'اینباند تونل در x-ui / 3x-ui آماده شد.', 'ok', 6500);
             load();
           }, function (e) {
             if (!alive) return;
@@ -481,8 +545,8 @@
       root.innerHTML = S.loadingHtml();
       load().catch(function (e) {
         if (!alive) return;
-        root.innerHTML = S.pageHead('پنل 3x-ui', '') +
-          S.errorBanner((e && e.message) || 'بارگذاری اطلاعات 3x-ui ناموفق بود', 'xui-retry');
+        root.innerHTML = S.pageHead('پنل x-ui / 3x-ui', '') +
+          S.errorBanner((e && e.message) || 'بارگذاری اطلاعات x-ui / 3x-ui ناموفق بود', 'xui-retry');
         var b = document.getElementById('xui-retry');
         if (b) b.addEventListener('click', function () { root.innerHTML = S.loadingHtml(); load(); });
       });

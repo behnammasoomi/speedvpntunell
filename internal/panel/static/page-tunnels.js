@@ -86,12 +86,12 @@
       (t.control_port ? '<span>پورت کنترل: <b>' + S.esc(t.control_port) + '</b></span>' : '') +
       '<span>پروتکل: <b>' + S.esc(String(t.protocol || 'tcp').toUpperCase()) + '</b></span>' +
       (sarab ? '<span>پورت ورودی سراب: <b>' + S.esc(String(t.target_port || '')) + '</b></span>' : '') +
-      (managed ? '<span>اینباند 3x-ui: <b>#' + S.esc(String(t.xui_inbound_id || '')) + '</b></span>' : '') +
+      (managed ? '<span>اینباند x-ui / 3x-ui: <b>#' + S.esc(String(t.xui_inbound_id || '')) + '</b></span>' : '') +
       '<span>آخرین بررسی: <b>' + (t.last_check ? S.timeAgo(t.last_check) : '—') + '</b></span>' +
       (t.latency_ms ? '<span>تأخیر: <b>' + S.fmtMs(t.latency_ms) + '</b></span>' : '') +
       '</div>' +
       (sarab && ec.sarab_paths ? '<div class="form-note mt-8">مسیرهای سراب: <span class="mono" dir="ltr">' + S.esc(String(ec.sarab_paths)) + '</span></div>' : '') +
-      (t.xui_last_error ? '<div class="form-note mt-8" style="color:#fca5a5">آخرین خطای 3x-ui (Xray داخلی جایگزین شد): ' + S.esc(t.xui_last_error) + '</div>' : '');
+      (t.xui_last_error ? '<div class="form-note mt-8" style="color:#fca5a5">آخرین خطای x-ui / 3x-ui: ' + S.esc(t.xui_last_error) + '</div>' : '');
 
     var tunnelTraffic = (t.rx_bytes || t.tx_bytes)
       ? (direct
@@ -126,7 +126,7 @@
     if (!t.enabled) flags += '<span class="badge idle">غیرفعال</span>';
     flags += '<span class="tag">' + S.esc(String(t.protocol || 'tcp').toUpperCase()) + '</span>';
     if (direct) flags += '<span class="tag">دانلود مستقیم</span>';
-    if (managed) flags += '<span class="badge ok">مدیریت 3x-ui</span>';
+    if (managed) flags += '<span class="badge ok">مدیریت x-ui / 3x-ui</span>';
     else if (xray && t.xui_last_error) flags += '<span class="badge err">Xray داخلی (fallback)</span>';
     if (t.auto_restart) flags += '<span class="tag">بازیابی خودکار</span>';
 
