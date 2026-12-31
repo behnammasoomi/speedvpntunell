@@ -1497,6 +1497,67 @@ func isInboundNameConflict(err error) bool {
 		strings.Contains(msg, "tag") || strings.Contains(msg, "unique constraint")
 }
 
+// isInboundPortConflict reports whether the panel rejected an inbound because
+// its port is already taken. alireza0/x-ui answers "Port already exists: N",
+// while 3x-ui answers "port N (tcp) already used by inbound ..." (or "relay
+// port N ...", "port already occupied ...").
+func isInboundPortConflict(err error) bool {
+	if err == nil {
+		return false
+	}
+	msg := strings.ToLower(err.Error())
+	for _, needle := range []string{
+		"port already exists",
+		"port already in use",
+		"port already occupied",
+		"already used by inbound",
+		"already used by this panel",
+		"already forwarded on inbound",
+		"duplicate port",
+		"port conflict",
+	} {
+		if strings.Contains(msg, needle) {
+			return true
+		}
+	}
+	return false
+}
+
+// nextFreeInboundPort returns a TCP port that is not used by any known panel
+// inbound (nor listed in skip). It prefers the documented direct-download
+// range (10443-10463) and then scans the remaining valid range so a busy port
+// never blocks tunnel creation.
+func nextFreeInboundPort(inbounds []model.XUIInbound, skip map[int]bool) (int, bool) {
+	used := make(map[int]bool, len(inbounds)+len(skip))
+	for _, inb := range inbounds {
+		if inb.Port > 0 {
+			used[inb.Port] = true
+		}
+	}
+	for p := range skip {
+		used[p] = true
+	}
+	if p := firstFreePort(10443, 10463, used); p > 0 {
+		return p, true
+	}
+	if p := firstFreePort(10444, 65535, used); p > 0 {
+		return p, true
+	}
+	if p := firstFreePort(1024, 10442, used); p > 0 {
+		return p, true
+	}
+	return 0, false
+}
+
+func firstFreePort(from, to int, used map[int]bool) int {
+	for p := from; p <= to; p++ {
+		if !used[p] {
+			return p
+		}
+	}
+	return 0
+}
+
 // EnsureInbound locates the inbound belonging to a tunnel (by its persisted
 // explicit ID, its tunnel tag, or its own client email/UUID inside an inbound)
 // or creates a brand-new one, then makes sure the tunnel's client exists
@@ -1573,7 +1634,8 @@ func (c *Client) EnsureInbound(ctx context.Context, spec InboundSpec) (*EnsureRe
 			baseRemark = DefaultInboundRemark
 		}
 		var lastErr error
-		for attempt := 0; attempt < 5 && found == nil; attempt++ {
+		portTaken := map[int]bool{}
+		for attempt := 0; attempt < 8 && found == nil; attempt++ {
 			createSpec := spec
 			createSpec.Remark = freshInboundRemark(baseRemark, inbounds)
 			createSpec.Tag = freshInboundTag(spec.Tag, inbounds)
@@ -1584,8 +1646,9 @@ func (c *Client) EnsureInbound(ctx context.Context, spec InboundSpec) (*EnsureRe
 			id, aerr := c.AddInbound(ctx, desired)
 			if aerr != nil {
 				lastErr = aerr
-				// Maybe another process created it concurrently, or the panel
-				// rejected the name/tag as duplicate: re-list and retry.
+				// Maybe another process created it concurrently, the panel
+				// rejected the name/tag as duplicate, or the foreign port is
+				// already taken by another inbound: re-list and retry.
 				list2, lerr := c.ListInbounds(ctx)
 				if lerr != nil {
 					return nil, aerr
@@ -1602,6 +1665,23 @@ func (c *Client) EnsureInbound(ctx context.Context, spec InboundSpec) (*EnsureRe
 				if found != nil {
 					break
 				}
+				if isInboundPortConflict(aerr) {
+					// The port is used by another panel inbound/service. Pick a
+					// free port automatically instead of failing the tunnel and
+					// falling back to a local Xray that cannot bind either.
+					portTaken[createSpec.Port] = true
+					nextPort, ok := nextFreeInboundPort(inbounds, portTaken)
+					if !ok {
+						return nil, aerr
+					}
+					oldPort := spec.Port
+					spec.Port = nextPort
+					if spec.DownloadPort == 0 || spec.DownloadPort == oldPort {
+						spec.DownloadPort = nextPort
+					}
+					lastErr = fmt.Errorf("%w (port %d is taken; using %d instead)", aerr, createSpec.Port, nextPort)
+					continue
+				}
 				if !isInboundNameConflict(aerr) {
 					return nil, aerr
 				}
@@ -1609,6 +1689,7 @@ func (c *Client) EnsureInbound(ctx context.Context, spec InboundSpec) (*EnsureRe
 			}
 			spec.Remark = createSpec.Remark
 			spec.Tag = createSpec.Tag
+			spec.Port = createSpec.Port
 			res.Created = true
 			if id > 0 {
 				for i := range inbounds {

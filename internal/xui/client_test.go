@@ -19,12 +19,13 @@ import (
 )
 
 type fakeXUI struct {
-	mu       sync.Mutex
-	nextID   int64
-	inbounds map[int64]*model.XUIInbound
-	logins   int
-	calls    []string
-	v3       bool
+	mu          sync.Mutex
+	nextID      int64
+	inbounds    map[int64]*model.XUIInbound
+	logins      int
+	calls       []string
+	v3          bool
+	uniquePorts bool
 }
 
 func newFakeXUI(t *testing.T) (*fakeXUI, *httptest.Server) {
@@ -86,6 +87,14 @@ func newFakeXUI(t *testing.T) (*fakeXUI, *httptest.Server) {
 		f.mu.Lock()
 		defer f.mu.Unlock()
 		f.calls = append(f.calls, "addInbound")
+		if f.uniquePorts {
+			for _, cur := range f.inbounds {
+				if cur.Port == inb.Port {
+					writeJSON(w, 200, map[string]any{"success": false, "msg": fmt.Sprintf("Create Failed: Port already exists: %d", inb.Port)})
+					return
+				}
+			}
+		}
 		inb.ID = f.nextID
 		f.nextID++
 		// 3x-ui v2 rewrites the tag to inbound-<id>.
@@ -525,5 +534,70 @@ func TestPublicKeyFromPrivateDerivesRealityPublicKey(t *testing.T) {
 		if _, err := PublicKeyFromPrivate(bad); err == nil {
 			t.Fatalf("expected error for invalid private key %q", bad)
 		}
+	}
+}
+
+func TestEnsureInboundAutoPicksFreePortOnConflict(t *testing.T) {
+	fake, srv := newFakeXUI(t)
+	fake.uniquePorts = true
+	fake.nextID = 2
+	fake.inbounds[1] = &model.XUIInbound{
+		ID: 1, Port: 10443, Protocol: "vless", Remark: "SpeedvpnNew", Tag: "inbound-1", Listen: "0.0.0.0", Enable: true,
+		Settings:       `{"clients":[{"id":"99999999-9999-4999-8999-999999999999","email":"old-user","enable":true,"flow":""}],"decryption":"none","fallbacks":[]}`,
+		StreamSettings: `{"network":"xhttp","security":"reality"}`,
+	}
+	c, err := NewClient(srv.URL, "admin", "secret", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	key, err := ecdh.X25519().GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	priv := base64.RawURLEncoding.EncodeToString(key.Bytes())
+	pub := base64.RawURLEncoding.EncodeToString(key.PublicKey().Bytes())
+	spec := InboundSpec{
+		Tag: "speedvpn-tun_new", Remark: "SpeedvpnNew", Port: 10443, Protocol: "vless",
+		Email: "svp-tun_new", ClientUUID: "22222222-2222-4222-8222-222222222222",
+		XHTTP: true, Path: "/", Mode: "auto", SNI: "www.cloudflare.com", Dest: "www.cloudflare.com:443",
+		PrivateKey: priv, PublicKey: pub, ShortID: "a1b2c3d4",
+		DownloadAddr: "speedvpn.example.com", DownloadPort: 10443,
+		ExternalProxyDest: "iran.example.com", ExternalProxyPort: 19443, ExternalProxyRemark: "Iran",
+	}
+	res, err := c.EnsureInbound(context.Background(), spec)
+	if err != nil {
+		t.Fatalf("ensure with busy port: %v", err)
+	}
+	if !res.Created || res.Inbound == nil || res.Inbound.Port != 10444 || res.Port != 10444 {
+		t.Fatalf("expected fresh inbound auto-moved to free port 10444, got %+v", res)
+	}
+	if res.Remark != "SpeedvpnNew2" {
+		t.Fatalf("expected fresh numbered remark SpeedvpnNew2, got %q", res.Remark)
+	}
+	fake.mu.Lock()
+	old := *fake.inbounds[1]
+	created := *fake.inbounds[2]
+	fake.mu.Unlock()
+	if old.Port != 10443 || old.Remark != "SpeedvpnNew" {
+		t.Fatalf("existing inbound on 10443 must stay untouched: %+v", old)
+	}
+	if created.Port != 10444 || created.Remark != "SpeedvpnNew2" {
+		t.Fatalf("created inbound mismatch: %+v", created)
+	}
+	var stream map[string]any
+	if err := json.Unmarshal([]byte(created.StreamSettings), &stream); err != nil {
+		t.Fatalf("parse created stream: %v", err)
+	}
+	dl, _ := stream["xhttpSettings"].(map[string]any)["downloadSettings"].(map[string]any)
+	if dl["address"] != "speedvpn.example.com" || int(dl["port"].(float64)) != 10444 {
+		t.Fatalf("downloadSettings must follow the new foreign port: %+v", dl)
+	}
+	eps, _ := stream["externalProxy"].([]any)
+	if len(eps) != 1 || int(eps[0].(map[string]any)["port"].(float64)) != 19443 || eps[0].(map[string]any)["dest"] != "iran.example.com" {
+		t.Fatalf("externalProxy (Iran upload port) must stay unchanged: %+v", stream["externalProxy"])
+	}
+	clients := parseInboundClients(created.Settings)
+	if len(clients) != 1 || strField(clients[0], "email") != "svp-tun_new" || strField(clients[0], "id") != spec.ClientUUID {
+		t.Fatalf("new inbound should contain the tunnel client: %+v", clients)
 	}
 }

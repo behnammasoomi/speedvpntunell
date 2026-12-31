@@ -1118,6 +1118,7 @@ func (s *Server) ensureXUIForTunnel(ctx context.Context, t model.Tunnel, setting
 	res.Remark = firstNonEmptyStr(er.Remark, spec.Remark)
 	res.Tag = er.Tag
 	res.Domain = spec.Host
+	oldTargetPort := t.TargetPort
 	newPort := t.TargetPort
 	if er.Inbound != nil && er.Inbound.Port > 0 {
 		res.InboundPort = er.Inbound.Port
@@ -1130,6 +1131,9 @@ func (s *Server) ensureXUIForTunnel(ctx context.Context, t model.Tunnel, setting
 		res.Message = fmt.Sprintf("اینباند «%s» (#%d) به‌صورت خودکار در پنل %s ساخته شد", res.Remark, er.InboundID, panelLabel)
 	} else {
 		res.Message = fmt.Sprintf("اینباند «%s» (#%d) در پنل %s پیدا شد", res.Remark, er.InboundID, panelLabel)
+	}
+	if newPort > 0 && oldTargetPort > 0 && newPort != oldTargetPort {
+		res.Message += fmt.Sprintf("؛ پورت سرور خارج از %d به %d تغییر کرد چون پورت قبلی در پنل اشغال بود", oldTargetPort, newPort)
 	}
 	if res.ClientAdded {
 		res.Message += " و کاربر تونل در آن ثبت شد"

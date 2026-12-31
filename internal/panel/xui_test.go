@@ -16,12 +16,13 @@ import (
 )
 
 type fakeXUIPanel struct {
-	mu        sync.Mutex
-	nextID    int64
-	inbounds  map[int64]*model.XUIInbound
-	creates   int
-	clients   int
-	installed []string
+	mu          sync.Mutex
+	nextID      int64
+	inbounds    map[int64]*model.XUIInbound
+	creates     int
+	clients     int
+	installed   []string
+	uniquePorts bool
 }
 
 func newFakeXUIPanel(t *testing.T) (*fakeXUIPanel, *httptest.Server) {
@@ -86,6 +87,15 @@ func newFakeXUIPanel(t *testing.T) (*fakeXUIPanel, *httptest.Server) {
 		_ = json.NewDecoder(r.Body).Decode(&inb)
 		f.mu.Lock()
 		defer f.mu.Unlock()
+		if f.uniquePorts {
+			for _, cur := range f.inbounds {
+				if cur.Port == inb.Port {
+					w.Header().Set("Content-Type", "application/json")
+					_ = json.NewEncoder(w).Encode(map[string]any{"success": false, "msg": fmt.Sprintf("Create Failed: Port already exists: %d", inb.Port)})
+					return
+				}
+			}
+		}
 		f.creates++
 		inb.ID = f.nextID
 		f.nextID++
@@ -1297,5 +1307,116 @@ func TestPanelXUIBuildDefaultsAndAutoFilledBuild(t *testing.T) {
 	}
 	if tcpReality, _ := tcpStream["realitySettings"].(map[string]any); tcpReality["privateKey"] == "" || tcpReality["target"] != "www.cloudflare.com:443" {
 		t.Fatalf("TCP build reality defaults mismatch: %+v", tcpStream["realitySettings"])
+	}
+}
+
+func TestPanelXUITunnelAutoMovesBusyForeignPortToFreePort(t *testing.T) {
+	fake, xuiSrv := newFakeXUIPanel(t)
+	fake.uniquePorts = true
+	fake.nextID = 2
+	// An old inbound (for example from a previous tunnel) already occupies
+	// 10443 in the panel; the new tunnel must not reuse it and must not fail.
+	fake.inbounds[1] = &model.XUIInbound{
+		ID: 1, Port: 10443, Protocol: "vless", Remark: "SpeedvpnNew", Tag: "inbound-1", Listen: "0.0.0.0", Enable: true,
+		Settings:       `{"clients":[{"id":"99999999-9999-4999-8999-999999999999","email":"old-user","enable":true,"flow":""}],"decryption":"none","fallbacks":[]}`,
+		StreamSettings: `{"network":"xhttp","security":"reality"}`,
+	}
+
+	fakeAgent := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		if strings.HasSuffix(r.URL.Path, "/apply") {
+			var req model.ApplyRequest
+			_ = json.NewDecoder(r.Body).Decode(&req)
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"status": map[string]any{
+					"id": req.Tunnel.ID, "engine": req.Tunnel.Engine, "active": true,
+					"status": model.StatusRunning, "message": "agent applied", "target_port": req.Tunnel.TargetPort,
+				},
+			})
+			return
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{"ok": true})
+	}))
+	defer fakeAgent.Close()
+
+	p := newTestPanel(t, true)
+	expectStatus(t, "login", p.login(testAdminUser, testAdminPass, ""), http.StatusOK)
+	resp := p.request(http.MethodPost, "/panel/api/nodes", map[string]any{
+		"name": "Node", "public_ip": "198.51.100.20", "agent_url": fakeAgent.URL,
+	})
+	expectStatus(t, "create node", resp, http.StatusCreated)
+	nodeID := resp.obj(t)["node"].(map[string]any)["id"].(string)
+
+	resp = p.request(http.MethodPut, "/panel/api/xui/settings", map[string]any{
+		"url": xuiSrv.URL, "username": "admin", "password": "s3cret-pass",
+		"enabled": true, "auto_create": true,
+	})
+	expectStatus(t, "enable xui", resp, http.StatusOK)
+
+	resp = p.request(http.MethodPost, "/panel/api/tunnels", map[string]any{
+		"name": "Xray Busy Port", "node_id": nodeID, "engine": "xray", "protocol": "tcp",
+		"public_port": 19446, "target_port": 10443, "auto_start": false, "enabled": true,
+		"engine_config": map[string]any{"direct_download": true},
+	})
+	expectStatus(t, "create xray tunnel", resp, http.StatusCreated)
+	tun := resp.obj(t)["tunnel"].(map[string]any)
+	tunnelID := tun["id"].(string)
+	tunnelUUID := tun["engine_config"].(map[string]any)["uuid"].(string)
+
+	resp = p.request(http.MethodPost, "/panel/api/tunnels/"+tunnelID+"/apply", nil)
+	expectStatus(t, "apply xray tunnel", resp, http.StatusOK)
+	out := resp.obj(t)
+	apply := out["apply"].(map[string]any)
+	if apply["ok"] != true {
+		t.Fatalf("apply failed: %+v", apply)
+	}
+	if msg, _ := apply["message"].(string); !strings.Contains(msg, "10444") || !strings.Contains(msg, "10443") {
+		t.Fatalf("apply message should mention the foreign port move 10443 -> 10444: %q", msg)
+	}
+	view := out["tunnel"].(map[string]any)
+	if view["xui_managed"] != true || int(view["xui_inbound_id"].(float64)) != 2 {
+		t.Fatalf("tunnel should be managed by brand-new inbound #2: %+v", view)
+	}
+	if int(view["target_port"].(float64)) != 10444 {
+		t.Fatalf("tunnel target_port should move to the free foreign port 10444: %+v", view)
+	}
+	if le, _ := view["xui_last_error"].(string); le != "" {
+		t.Fatalf("stale x-ui error must be cleared after auto port move: %q", le)
+	}
+
+	fake.mu.Lock()
+	total := len(fake.inbounds)
+	old := *fake.inbounds[1]
+	created := *fake.inbounds[2]
+	fake.mu.Unlock()
+	if total != 2 || fake.creates != 1 {
+		t.Fatalf("expected exactly one created inbound (total=%d creates=%d)", total, fake.creates)
+	}
+	if old.Port != 10443 || old.Remark != "SpeedvpnNew" {
+		t.Fatalf("old inbound on 10443 must stay untouched: %+v", old)
+	}
+	if created.Port != 10444 || created.Remark != "SpeedvpnNew2" {
+		t.Fatalf("new inbound should use the free port 10444 and fresh remark: %+v", created)
+	}
+	createdClients := parseSettingsClients(t, created.Settings)
+	if len(createdClients) != 1 || createdClients[0]["id"] != tunnelUUID || createdClients[0]["email"] != "svp-"+tunnelID {
+		t.Fatalf("new inbound should contain only the new tunnel client: %+v", createdClients)
+	}
+	var stream map[string]any
+	if err := json.Unmarshal([]byte(created.StreamSettings), &stream); err != nil {
+		t.Fatalf("parse created stream: %v", err)
+	}
+	dl, _ := stream["xhttpSettings"].(map[string]any)["downloadSettings"].(map[string]any)
+	if dl["address"] != "198.51.100.20" || int(dl["port"].(float64)) != 10444 {
+		t.Fatalf("downloadSettings must point at the new foreign port 10444: %+v", dl)
+	}
+	eps, _ := stream["externalProxy"].([]any)
+	if len(eps) != 1 || eps[0].(map[string]any)["dest"] != "203.0.113.10" || int(eps[0].(map[string]any)["port"].(float64)) != 19446 {
+		t.Fatalf("externalProxy must keep the Iran endpoint public_port 19446: %+v", stream["externalProxy"])
+	}
+	// The regenerated direct link must advertise the new ports too.
+	direct, _ := view["direct_link"].(string)
+	if !strings.Contains(direct, "203.0.113.10:19446") || !strings.Contains(direct, "198.51.100.20") || !strings.Contains(direct, "10444") {
+		t.Fatalf("direct link should carry the new foreign port and Iran endpoint: %q", direct)
 	}
 }
