@@ -77,6 +77,12 @@ type Server struct {
 	nodeFailures   map[string]int
 	tunnelFailures map[string]int
 
+	// customer usage accounting (per-tunnel last seen RX+TX counter) and
+	// serialization of customer entitlement enforcement.
+	usageMu   sync.Mutex
+	usageSeen map[string]uint64
+	custMu    sync.Mutex
+
 	tpl      *template.Template
 	staticFS fs.FS
 	handler  http.Handler
@@ -123,6 +129,7 @@ func NewServer(st *store.Store, opts Options) (*Server, error) {
 		nodeSeen:       map[string]bool{},
 		nodeFailures:   map[string]int{},
 		tunnelFailures: map[string]int{},
+		usageSeen:      map[string]uint64{},
 		tpl:            tpl,
 		staticFS:       staticFS,
 	}
@@ -342,6 +349,21 @@ func (s *Server) apiHandler() http.Handler {
 	mux.HandleFunc("POST /api/xui/inbounds/{id}/clients", s.requireAuth(s.handleXUIClientAdd))
 	mux.HandleFunc("DELETE /api/xui/inbounds/{id}/clients/{clientId}", s.requireAuth(s.handleXUIClientDelete))
 	mux.HandleFunc("POST /api/xui/ensure", s.requireAuth(s.handleXUIEnsure))
+	mux.HandleFunc("GET /api/plans", s.requireAuth(s.handlePlansList))
+	mux.HandleFunc("POST /api/plans", s.requireAuth(s.handlePlanCreate))
+	mux.HandleFunc("PUT /api/plans/{id}", s.requireAuth(s.handlePlanUpdate))
+	mux.HandleFunc("DELETE /api/plans/{id}", s.requireAuth(s.handlePlanDelete))
+	mux.HandleFunc("GET /api/customers", s.requireAuth(s.handleCustomersList))
+	mux.HandleFunc("POST /api/customers", s.requireAuth(s.handleCustomerCreate))
+	mux.HandleFunc("GET /api/customers/{id}", s.requireAuth(s.handleCustomerGet))
+	mux.HandleFunc("PUT /api/customers/{id}", s.requireAuth(s.handleCustomerUpdate))
+	mux.HandleFunc("DELETE /api/customers/{id}", s.requireAuth(s.handleCustomerDelete))
+	mux.HandleFunc("POST /api/customers/{id}/renew", s.requireAuth(s.handleCustomerRenew))
+	mux.HandleFunc("POST /api/customers/{id}/block", s.requireAuth(s.handleCustomerBlock))
+	mux.HandleFunc("POST /api/customers/{id}/unblock", s.requireAuth(s.handleCustomerUnblock))
+	mux.HandleFunc("POST /api/customers/{id}/reset-usage", s.requireAuth(s.handleCustomerResetUsage))
+	mux.HandleFunc("POST /api/customers/{id}/tunnels", s.requireAuth(s.handleCustomerLinkTunnel))
+	mux.HandleFunc("DELETE /api/customers/{id}/tunnels/{tunnelID}", s.requireAuth(s.handleCustomerUnlinkTunnel))
 
 	mux.HandleFunc("GET /api/update/check", s.requireAuth(s.handleUpdateCheck))
 	mux.HandleFunc("POST /api/update/apply", s.requireAuth(s.handleUpdateApply))

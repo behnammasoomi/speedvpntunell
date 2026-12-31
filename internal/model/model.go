@@ -126,6 +126,7 @@ type Tunnel struct {
 	LatencyMS     float64        `json:"latency_ms,omitempty"`
 	RXBytes       uint64         `json:"rx_bytes,omitempty"`
 	TXBytes       uint64         `json:"tx_bytes,omitempty"`
+	CustomerID    string         `json:"customer_id,omitempty"` // owning customer; empty for operator tunnels
 	CreatedAt     time.Time      `json:"created_at"`
 	UpdatedAt     time.Time      `json:"updated_at"`
 }

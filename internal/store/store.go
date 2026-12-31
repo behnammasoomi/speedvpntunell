@@ -21,6 +21,8 @@ type State struct {
 	Settings       model.Settings     `json:"settings"`
 	Nodes          []model.Node       `json:"nodes,omitempty"`
 	Tunnels        []model.Tunnel     `json:"tunnels,omitempty"`
+	Plans          []model.Plan       `json:"plans,omitempty"`
+	Customers      []model.Customer   `json:"customers,omitempty"`
 	Audit          []model.AuditEntry `json:"audit,omitempty"`
 	AppliedTunnels []model.Tunnel     `json:"applied_tunnels,omitempty"`
 }
@@ -267,6 +269,134 @@ func (s *Store) DeleteTunnel(id string) bool {
 	return removed
 }
 
+// Plans returns a copy of all customer plan templates.
+func (s *Store) Plans() []model.Plan {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	out := make([]model.Plan, len(s.state.Plans))
+	copy(out, s.state.Plans)
+	return out
+}
+
+// Plan returns one plan template by ID.
+func (s *Store) Plan(id string) (model.Plan, bool) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	for _, p := range s.state.Plans {
+		if p.ID == id {
+			return p, true
+		}
+	}
+	return model.Plan{}, false
+}
+
+// UpsertPlan inserts or replaces a plan template, preserving CreatedAt.
+func (s *Store) UpsertPlan(p model.Plan) error {
+	now := time.Now().UTC()
+	return s.mutate(func(st *State) error {
+		for i := range st.Plans {
+			if st.Plans[i].ID == p.ID {
+				p.CreatedAt = st.Plans[i].CreatedAt
+				p.UpdatedAt = now
+				st.Plans[i] = p
+				return nil
+			}
+		}
+		if p.CreatedAt.IsZero() {
+			p.CreatedAt = now
+		}
+		p.UpdatedAt = now
+		st.Plans = append(st.Plans, p)
+		return nil
+	})
+}
+
+// DeletePlan removes a plan template and reports whether it existed.
+func (s *Store) DeletePlan(id string) bool {
+	removed := false
+	_ = s.mutate(func(st *State) error {
+		for i := range st.Plans {
+			if st.Plans[i].ID == id {
+				st.Plans = append(st.Plans[:i], st.Plans[i+1:]...)
+				removed = true
+				break
+			}
+		}
+		return nil
+	})
+	return removed
+}
+
+// Customers returns a deep copy of all customers.
+func (s *Store) Customers() []model.Customer {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	out := make([]model.Customer, len(s.state.Customers))
+	for i, c := range s.state.Customers {
+		out[i] = cloneCustomer(c)
+	}
+	return out
+}
+
+// Customer returns one customer by ID.
+func (s *Store) Customer(id string) (model.Customer, bool) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	for _, c := range s.state.Customers {
+		if c.ID == id {
+			return cloneCustomer(c), true
+		}
+	}
+	return model.Customer{}, false
+}
+
+func cloneCustomer(c model.Customer) model.Customer {
+	if c.History != nil {
+		h := make([]model.CustomerEvent, len(c.History))
+		copy(h, c.History)
+		c.History = h
+	}
+	return c
+}
+
+// UpsertCustomer inserts or replaces a customer, preserving CreatedAt.
+func (s *Store) UpsertCustomer(c model.Customer) error {
+	now := time.Now().UTC()
+	return s.mutate(func(st *State) error {
+		c = cloneCustomer(c)
+		for i := range st.Customers {
+			if st.Customers[i].ID == c.ID {
+				c.CreatedAt = st.Customers[i].CreatedAt
+				c.UpdatedAt = now
+				st.Customers[i] = c
+				return nil
+			}
+		}
+		if c.CreatedAt.IsZero() {
+			c.CreatedAt = now
+		}
+		c.UpdatedAt = now
+		st.Customers = append(st.Customers, c)
+		return nil
+	})
+}
+
+// DeleteCustomer removes a customer and reports whether it existed.
+func (s *Store) DeleteCustomer(id string) bool {
+	removed := false
+	_ = s.mutate(func(st *State) error {
+		for i := range st.Customers {
+			if st.Customers[i].ID == id {
+				st.Customers = append(st.Customers[:i], st.Customers[i+1:]...)
+				removed = true
+				break
+			}
+		}
+		return nil
+	})
+	return removed
+}
+
 // Audit appends an audit entry and keeps the newest 500 records.
 func (s *Store) Audit(entry model.AuditEntry) {
 	_ = s.mutate(func(st *State) error {
@@ -392,6 +522,25 @@ func (s *Store) UpdateTunnel(id string, fn func(*model.Tunnel)) (model.Tunnel, b
 				fn(&st.Tunnels[i])
 				st.Tunnels[i].UpdatedAt = time.Now().UTC()
 				out = st.Tunnels[i]
+				found = true
+				break
+			}
+		}
+		return nil
+	})
+	return out, found
+}
+
+// UpdateCustomer atomically mutates one customer under the store lock.
+func (s *Store) UpdateCustomer(id string, fn func(*model.Customer)) (model.Customer, bool) {
+	var out model.Customer
+	found := false
+	_ = s.mutate(func(st *State) error {
+		for i := range st.Customers {
+			if st.Customers[i].ID == id {
+				fn(&st.Customers[i])
+				st.Customers[i].UpdatedAt = time.Now().UTC()
+				out = cloneCustomer(st.Customers[i])
 				found = true
 				break
 			}

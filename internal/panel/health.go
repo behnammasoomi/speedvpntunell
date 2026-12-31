@@ -30,8 +30,12 @@ var (
 // AutoStartEnabled brings up every enabled tunnel marked auto_start. It runs
 // once when the panel starts.
 func (s *Server) AutoStartEnabled(ctx context.Context) {
+	now := time.Now().UTC()
 	for _, t := range s.store.Tunnels() {
 		if !t.Enabled || !t.AutoStart {
+			continue
+		}
+		if !s.customerAllowsTunnel(t, now) {
 			continue
 		}
 		node, ok := s.store.Node(t.NodeID)
@@ -166,12 +170,20 @@ func (s *Server) healthPass(parent context.Context) {
 	}
 	wg.Wait()
 
+	// ---- 1.5) Customer usage accounting, reminders and entitlement ----
+	if ctx.Err() == nil {
+		s.runCustomerChecks(ctx)
+	}
+
 	// ---- 2) Refresh tunnel states (reusing the polled node status) ----
 	for _, t := range s.store.Tunnels() {
 		if ctx.Err() != nil {
 			return
 		}
 		if !t.Enabled {
+			continue
+		}
+		if !s.customerAllowsTunnel(t, time.Now().UTC()) {
 			continue
 		}
 		node, ok := s.store.Node(t.NodeID)

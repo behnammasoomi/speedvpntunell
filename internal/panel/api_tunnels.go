@@ -959,6 +959,21 @@ func (s *Server) applyTunnelLocked(ctx context.Context, t model.Tunnel, node mod
 	res := applyResult{}
 	settings := s.store.Settings()
 	s.mgr.SetSettings(settings)
+	if t.CustomerID != "" {
+		if c, ok := s.store.Customer(t.CustomerID); !ok {
+			res.Error = "تونل به مشتری‌ای اختصاص دارد که دیگر وجود ندارد"
+			res.Message = res.Error
+			return res
+		} else if reason := customerStatusReason(c, time.Now().UTC()); reason != "" || c.Suspended {
+			if reason == "" {
+				reason = customerStatusSuspended
+			}
+			res.Error = "پلن مشتری «" + c.Name + "» فعال نیست (" + customerReasonLabel(reason) + ")؛ تونل اجرا نشد"
+			res.Message = res.Error
+			s.saveTunnelStatus(t.ID, model.StatusStopped, res.Message, 0, 0, 0)
+			return res
+		}
+	}
 	in := s.applyInputFor(t, node)
 	if !node.Enabled {
 		res.Error = "سرور خارجی «" + node.Name + "» غیرفعال است؛ ابتدا آن را فعال کنید"

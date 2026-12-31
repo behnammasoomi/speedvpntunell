@@ -469,3 +469,10 @@ details.acc .code-box { margin: 6px 0; }
   .topbar-right .user-chip { display: none; }
   .traffic-summary { grid-template-columns: 1fr; }
 }
+
+/* customers & plans */
+.cust-tunnels { display: flex; flex-direction: column; gap: 6px; margin-top: 6px; }
+.cust-tunnel-row { display: flex; align-items: center; gap: 8px; padding: 7px 9px; border: 1px solid var(--line); border-radius: 9px; }
+.cust-tunnel-row .grow { font-size: 13px; }
+.customer-card .card-title { flex-wrap: wrap; gap: 6px; }
+.customer-card select { max-width: 100%; }
