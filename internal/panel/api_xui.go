@@ -287,7 +287,7 @@ type xuiInboundBuildInput struct {
 	Email      string `json:"email"`
 	UUID       string `json:"uuid"`
 	Flow       string `json:"flow"`
-	XHTTP      bool   `json:"xhttp"`
+	XHTTP      *bool  `json:"xhttp"`
 	Path       string `json:"path"`
 	Host       string `json:"host"`
 	Mode       string `json:"mode"`
@@ -296,6 +296,14 @@ type xuiInboundBuildInput struct {
 	PrivateKey string `json:"private_key"`
 	PublicKey  string `json:"public_key"`
 	ShortID    string `json:"short_id"`
+	// TunnelID optionally seeds every field (keys, client, download leg and
+	// Iran externalProxy) from an existing Xray tunnel.
+	TunnelID            string `json:"tunnel_id"`
+	DownloadAddr        string `json:"download_addr"`
+	DownloadPort        int    `json:"download_port"`
+	ExternalProxyDest   string `json:"external_proxy_dest"`
+	ExternalProxyPort   int    `json:"external_proxy_port"`
+	ExternalProxyRemark string `json:"external_proxy_remark"`
 }
 
 type xuiInboundInput struct {
@@ -350,16 +358,16 @@ func (s *Server) handleXUIInboundCreate(w http.ResponseWriter, r *http.Request) 
 	if built.Tag == "" {
 		built.Tag = in.Tag
 	}
-	if err := validate.Port(built.Port); err != nil {
-		writeErr(w, http.StatusBadRequest, "پورت اینباند باید بین ۱ تا ۶۵۵۳۵ باشد")
-		return
-	}
-	if err := validateXUIRemark(built.Remark); err != nil {
-		writeErr(w, http.StatusBadRequest, err.Error())
-		return
-	}
 	hasRaw := strings.TrimSpace(in.Settings) != "" || strings.TrimSpace(in.StreamSettings) != ""
 	if hasRaw {
+		if err := validate.Port(built.Port); err != nil {
+			writeErr(w, http.StatusBadRequest, "پورت اینباند باید بین ۱ تا ۶۵۵۳۵ باشد")
+			return
+		}
+		if err := validateXUIRemark(built.Remark); err != nil {
+			writeErr(w, http.StatusBadRequest, err.Error())
+			return
+		}
 		if strings.TrimSpace(in.Settings) == "" || strings.TrimSpace(in.StreamSettings) == "" {
 			writeErr(w, http.StatusBadRequest, "برای ساخت دستی اینباند، هم settings و هم stream_settings لازم است")
 			return
@@ -396,63 +404,9 @@ func (s *Server) handleXUIInboundCreate(w http.ResponseWriter, r *http.Request) 
 			Allocate: firstNonEmptyStr(in.Allocate, `{"strategy":"always","refresh":5,"concurrency":3}`),
 		}
 	} else {
-		email := strings.TrimSpace(built.Email)
-		if email == "" {
-			email = "svp-" + randutil.Hex(6)
-		}
-		if !xuiClientEmailRe.MatchString(email) {
-			writeErr(w, http.StatusBadRequest, "ایمیل/شناسه کاربر اینباند نامعتبر است")
-			return
-		}
-		mode := strings.ToLower(strings.TrimSpace(in.Protocol))
-		if mode == "" {
-			mode = "vless"
-		}
-		if mode != "vless" {
-			writeErr(w, http.StatusBadRequest, "ساخت خودکار فقط برای VLESS + REALITY پشتیبانی می‌شود")
-			return
-		}
-		flow := strings.TrimSpace(built.Flow)
-		if built.XHTTP {
-			flow = ""
-		} else if flow == "" {
-			flow = "xtls-rprx-vision"
-		}
-		if flow != "" && flow != "xtls-rprx-vision" {
-			writeErr(w, http.StatusBadRequest, "مقدار flow پشتیبانی نمی‌شود")
-			return
-		}
-		uuid := strings.TrimSpace(built.UUID)
-		if uuid == "" {
-			uuid = randutil.UUIDv4()
-		}
-		spec := xui.InboundSpec{
-			Port: built.Port, Protocol: "vless", Tag: strings.TrimSpace(built.Tag),
-			Remark: strings.TrimSpace(built.Remark), Email: email, ClientUUID: uuid,
-			Flow: flow, XHTTP: built.XHTTP, Path: built.Path, Host: built.Host, Mode: built.Mode,
-			SNI: strings.ToLower(strings.TrimSpace(built.SNI)), Dest: strings.TrimSpace(built.Dest),
-			PrivateKey: strings.TrimSpace(built.PrivateKey), PublicKey: strings.TrimSpace(built.PublicKey),
-			ShortID: strings.TrimSpace(built.ShortID),
-		}
-		if spec.SNI == "" || spec.PrivateKey == "" || spec.ShortID == "" {
-			writeErr(w, http.StatusBadRequest, "برای ساخت خودکار اینباند، server_name، private_key و short_id لازم است")
-			return
-		}
-		if err := validate.Host(spec.SNI); err != nil {
-			writeErr(w, http.StatusBadRequest, "دامنه SNI نامعتبر است")
-			return
-		}
-		if err := validate.Hex(spec.ShortID); err != nil {
-			writeErr(w, http.StatusBadRequest, "short_id باید هگز با طول زوج باشد")
-			return
-		}
-		if spec.XHTTP && spec.Path != "" && !validXrayPath(spec.Path) {
-			writeErr(w, http.StatusBadRequest, "مسیر XHTTP نامعتبر است")
-			return
-		}
-		ib, berr := xui.BuildInbound(spec)
+		ib, status, berr := s.buildXUIInbound(r.Context(), *built)
 		if berr != nil {
-			writeErr(w, http.StatusBadRequest, berr.Error())
+			writeErr(w, status, berr.Error())
 			return
 		}
 		inbound = ib
@@ -477,6 +431,343 @@ func (s *Server) handleXUIInboundCreate(w http.ResponseWriter, r *http.Request) 
 	}
 	s.audit(r, sessionFrom(r).User, "xui.inbound.create", strconv.FormatInt(id, 10), inbound.Remark)
 	writeJSON(w, http.StatusCreated, map[string]any{"ok": true, "id": id})
+}
+
+// buildXUIInbound fills every missing VLESS+REALITY field automatically
+// (SNI, dest, keys, short ID, UUID, client email, XHTTP path/mode, download
+// leg and Iran externalProxy) and builds the inbound. When TunnelID is set,
+// missing values are seeded from that Xray tunnel without ever returning or
+// exposing its private key to the browser.
+func (s *Server) buildXUIInbound(reqCtx context.Context, in xuiInboundBuildInput) (*model.XUIInbound, int, error) {
+	settings := s.store.Settings().XUI
+	var base xui.InboundSpec
+	hasBase := false
+	if tid := strings.TrimSpace(in.TunnelID); tid != "" {
+		t, ok := s.store.Tunnel(tid)
+		if !ok || t.Engine != model.EngineXray {
+			return nil, http.StatusBadRequest, errors.New("تونل Xray انتخاب‌شده یافت نشد")
+		}
+		nodeIP, hubIP := s.xuiNetworkForTunnel(t)
+		sp, err := xuiSpecForTunnel(t, settings, 0, false, "", nodeIP, hubIP)
+		if err != nil {
+			return nil, http.StatusBadRequest, err
+		}
+		base, hasBase = sp, true
+	}
+	pick := func(v, b string) string {
+		if strings.TrimSpace(v) != "" {
+			return strings.TrimSpace(v)
+		}
+		if hasBase {
+			return strings.TrimSpace(b)
+		}
+		return ""
+	}
+	proto := strings.ToLower(strings.TrimSpace(in.Protocol))
+	if proto == "" {
+		proto = "vless"
+	}
+	if proto != "vless" {
+		return nil, http.StatusBadRequest, errors.New("ساخت خودکار فقط برای VLESS + REALITY پشتیبانی می‌شود")
+	}
+	port := in.Port
+	if port == 0 && hasBase {
+		port = base.Port
+	}
+	if err := validate.Port(port); err != nil {
+		return nil, http.StatusBadRequest, errors.New("پورت اینباند باید بین ۱ تا ۶۵۵۳۵ باشد")
+	}
+	remark := pick(in.Remark, base.Remark)
+	if remark == "" {
+		remark = xui.DefaultInboundRemark
+		// Best effort: avoid colliding with existing panel remarks the same
+		// way auto-created tunnel inbounds do (SpeedvpnNew, SpeedvpnNew2, ...).
+		if client, cerr := xuiClientFor(settings); cerr == nil {
+			ctx, cancel := context.WithTimeout(reqCtx, 4*time.Second)
+			if list, lerr := client.ListInbounds(ctx); lerr == nil {
+				remark = nextFreshXUIRemark(remark, list)
+			}
+			cancel()
+		}
+	}
+	if err := validateXUIRemark(remark); err != nil {
+		return nil, http.StatusBadRequest, err
+	}
+	tag := pick(in.Tag, base.Tag)
+	email := pick(in.Email, base.Email)
+	if email == "" {
+		email = "svp-" + randutil.Hex(6)
+	}
+	if !xuiClientEmailRe.MatchString(email) {
+		return nil, http.StatusBadRequest, errors.New("ایمیل/شناسه کاربر اینباند نامعتبر است")
+	}
+	xhttp := false
+	if hasBase {
+		xhttp = base.XHTTP
+	}
+	if in.XHTTP != nil {
+		xhttp = *in.XHTTP
+	}
+	flow := pick(in.Flow, base.Flow)
+	if xhttp {
+		flow = ""
+	} else if flow == "" {
+		flow = "xtls-rprx-vision"
+	}
+	if flow != "" && flow != "xtls-rprx-vision" {
+		return nil, http.StatusBadRequest, errors.New("مقدار flow پشتیبانی نمی‌شود")
+	}
+	uuid := pick(in.UUID, base.ClientUUID)
+	if uuid == "" {
+		uuid = randutil.UUIDv4()
+	}
+	sni := strings.ToLower(pick(in.SNI, base.SNI))
+	if sni == "" {
+		sni = "www.cloudflare.com"
+	}
+	if err := validate.Host(sni); err != nil {
+		return nil, http.StatusBadRequest, errors.New("دامنه SNI نامعتبر است")
+	}
+	dest := pick(in.Dest, base.Dest)
+	if dest == "" {
+		dest = sni + ":443"
+	}
+	priv := strings.TrimSpace(in.PrivateKey)
+	if priv == "" && hasBase {
+		priv = strings.TrimSpace(base.PrivateKey)
+	}
+	pub := ""
+	if priv == "" {
+		np, npub, kerr := tunnel.GenerateX25519KeyPair()
+		if kerr != nil {
+			return nil, http.StatusInternalServerError, errors.New("تولید کلیدهای Reality ناموفق بود")
+		}
+		priv, pub = np, npub
+	} else if derived, derr := xui.PublicKeyFromPrivate(priv); derr == nil {
+		pub = derived
+	} else {
+		// Legacy API callers may send an opaque private key placeholder; keep
+		// accepting it and use the supplied/tunnel public key if there is one.
+		pub = strings.TrimSpace(in.PublicKey)
+		if pub == "" && hasBase && priv == strings.TrimSpace(base.PrivateKey) {
+			pub = base.PublicKey
+		}
+	}
+	shortID := strings.ToLower(pick(in.ShortID, base.ShortID))
+	if shortID == "" {
+		shortID = randutil.Hex(4)
+	}
+	if err := validate.Hex(shortID); err != nil || len(shortID) > 16 {
+		return nil, http.StatusBadRequest, errors.New("short_id باید هگز با طول زوج (حداکثر ۱۶ رقم) باشد")
+	}
+	path := pick(in.Path, base.Path)
+	if path == "" {
+		path = xui.DefaultXHTTPPath
+	}
+	if !strings.HasPrefix(path, "/") {
+		path = "/" + path
+	}
+	if xhttp && !validXrayPath(path) {
+		return nil, http.StatusBadRequest, errors.New("مسیر XHTTP نامعتبر است")
+	}
+	mode := strings.ToLower(pick(in.Mode, base.Mode))
+	if mode == "" {
+		mode = xui.DefaultXHTTPMode
+	}
+	switch mode {
+	case "auto", "packet-up", "stream-up", "stream-one":
+	default:
+		return nil, http.StatusBadRequest, errors.New("حالت XHTTP نامعتبر است (auto، packet-up، stream-up یا stream-one)")
+	}
+	host := pick(in.Host, base.Host)
+	dlAddr := pick(in.DownloadAddr, base.DownloadAddr)
+	if dlAddr == "" && !hasBase {
+		// No tunnel selected: the x-ui panel's own host is the foreign server.
+		dlAddr = xuiPanelURLHost(settings.URL)
+	}
+	dlPort := in.DownloadPort
+	if dlPort == 0 && hasBase {
+		dlPort = base.DownloadPort
+	}
+	if dlAddr != "" {
+		if dlPort == 0 {
+			dlPort = port
+		}
+		if dlPort < 1 || dlPort > 65535 {
+			return nil, http.StatusBadRequest, errors.New("پورت دانلود مستقیم نامعتبر است")
+		}
+		if mode == "stream-one" {
+			return nil, http.StatusBadRequest, errors.New("حالت stream-one با دانلود مستقیم سازگار نیست؛ auto یا stream-up انتخاب کنید")
+		}
+	}
+	epDest := pick(in.ExternalProxyDest, base.ExternalProxyDest)
+	if epDest == "" {
+		// The panel itself runs on the Iran hub, so its public IP is the
+		// natural externalProxy endpoint for manually built inbounds.
+		epDest = strings.TrimSpace(s.store.Settings().PublicIP)
+	}
+	epPort := in.ExternalProxyPort
+	if epPort == 0 && hasBase {
+		epPort = base.ExternalProxyPort
+	}
+	epRemark := pick(in.ExternalProxyRemark, base.ExternalProxyRemark)
+	if epRemark == "" {
+		epRemark = "Iran"
+	}
+	if epDest != "" {
+		if err := validate.Host(epDest); err != nil {
+			return nil, http.StatusBadRequest, errors.New("آدرس External Proxy (آی‌پی ایران) نامعتبر است")
+		}
+		if epPort == 0 {
+			epPort = port
+		}
+		if epPort < 1 || epPort > 65535 {
+			return nil, http.StatusBadRequest, errors.New("پورت External Proxy نامعتبر است")
+		}
+	}
+	spec := xui.InboundSpec{
+		Port: port, Protocol: "vless", Tag: tag, Remark: remark, Email: email, ClientUUID: uuid,
+		Flow: flow, XHTTP: xhttp, Path: path, Host: host, Mode: mode,
+		SNI: sni, Dest: dest, PrivateKey: priv, PublicKey: pub, ShortID: shortID,
+	}
+	if xhttp {
+		spec.DownloadAddr = dlAddr
+		spec.DownloadPort = dlPort
+		spec.ExternalProxyDest = epDest
+		spec.ExternalProxyPort = epPort
+		spec.ExternalProxyRemark = epRemark
+	}
+	ib, berr := xui.BuildInbound(spec)
+	if berr != nil {
+		return nil, http.StatusBadRequest, berr
+	}
+	return ib, 0, nil
+}
+
+// xuiBuildDefaults is the auto-filled payload for the manual "build inbound"
+// form so the operator never has to run `xray x25519` or type keys/paths.
+type xuiBuildDefaults struct {
+	Port                int    `json:"port"`
+	Remark              string `json:"remark"`
+	Tag                 string `json:"tag,omitempty"`
+	Email               string `json:"email"`
+	SNI                 string `json:"sni"`
+	Dest                string `json:"dest"`
+	ShortID             string `json:"short_id"`
+	PublicKey           string `json:"public_key,omitempty"`
+	XHTTP               bool   `json:"xhttp"`
+	Path                string `json:"path"`
+	Mode                string `json:"mode"`
+	DownloadAddr        string `json:"download_addr,omitempty"`
+	DownloadPort        int    `json:"download_port,omitempty"`
+	ExternalProxyDest   string `json:"external_proxy_dest,omitempty"`
+	ExternalProxyPort   int    `json:"external_proxy_port,omitempty"`
+	ExternalProxyRemark string `json:"external_proxy_remark,omitempty"`
+	TunnelID            string `json:"tunnel_id,omitempty"`
+}
+
+func nextFreshXUIRemark(base string, inbounds []model.XUIInbound) string {
+	used := make(map[string]bool, len(inbounds))
+	for _, inb := range inbounds {
+		used[strings.TrimSpace(inb.Remark)] = true
+	}
+	if !used[base] {
+		return base
+	}
+	for i := 2; i < 100000; i++ {
+		cand := fmt.Sprintf("%s%d", base, i)
+		if !used[cand] {
+			return cand
+		}
+	}
+	return base + randutil.Hex(4)
+}
+
+// handleXUIBuildDefaults returns generated values for the manual inbound
+// builder (or, with ?tunnel_id=, every value of an existing Xray tunnel).
+func (s *Server) handleXUIBuildDefaults(w http.ResponseWriter, r *http.Request) {
+	settings := s.store.Settings().XUI
+	if tid := strings.TrimSpace(r.URL.Query().Get("tunnel_id")); tid != "" {
+		t, ok := s.store.Tunnel(tid)
+		if !ok || t.Engine != model.EngineXray {
+			writeErr(w, http.StatusBadRequest, "تونل Xray انتخاب‌شده یافت نشد")
+			return
+		}
+		nodeIP, hubIP := s.xuiNetworkForTunnel(t)
+		spec, err := xuiSpecForTunnel(t, settings, 0, false, "", nodeIP, hubIP)
+		if err != nil {
+			writeErr(w, http.StatusBadRequest, err.Error())
+			return
+		}
+		writeOK(w, xuiBuildDefaults{
+			Port: spec.Port, Remark: spec.Remark, Tag: spec.Tag, Email: spec.Email,
+			SNI: spec.SNI, Dest: spec.Dest, ShortID: spec.ShortID, PublicKey: spec.PublicKey,
+			XHTTP: spec.XHTTP, Path: spec.Path, Mode: spec.Mode,
+			DownloadAddr: spec.DownloadAddr, DownloadPort: spec.DownloadPort,
+			ExternalProxyDest: spec.ExternalProxyDest, ExternalProxyPort: spec.ExternalProxyPort,
+			ExternalProxyRemark: spec.ExternalProxyRemark, TunnelID: t.ID,
+		})
+		return
+	}
+	// Best-effort: inspect the panel's current inbounds so the suggested name
+	// and port do not collide with existing entries.
+	var inbounds []model.XUIInbound
+	if client, err := xuiClientFor(settings); err == nil {
+		ctx, cancel := context.WithTimeout(r.Context(), 4*time.Second)
+		if list, lerr := client.ListInbounds(ctx); lerr == nil {
+			inbounds = list
+		}
+		cancel()
+	}
+	usedPorts := make(map[int]bool, len(inbounds))
+	for _, inb := range inbounds {
+		if inb.Port > 0 {
+			usedPorts[inb.Port] = true
+		}
+	}
+	port := 10443
+	for p := 10443; p < 10443+500; p++ {
+		if !usedPorts[p] {
+			port = p
+			break
+		}
+	}
+	sni := "www.cloudflare.com"
+	out := xuiBuildDefaults{
+		Port: port, Remark: nextFreshXUIRemark(xui.DefaultInboundRemark, inbounds),
+		Tag: "speedvpn-" + randutil.Hex(6), Email: "svp-" + randutil.Hex(6),
+		SNI: sni, Dest: sni + ":443", ShortID: randutil.Hex(4),
+		XHTTP: true, Path: xui.DefaultXHTTPPath, Mode: xui.DefaultXHTTPMode,
+	}
+	// The x-ui / 3x-ui panel lives on the foreign server, so its URL host is
+	// the best available direct-download address when no tunnel is selected.
+	if dlAddr := xuiPanelURLHost(settings.URL); dlAddr != "" {
+		out.DownloadAddr = dlAddr
+		out.DownloadPort = port
+	}
+	if epDest := strings.TrimSpace(s.store.Settings().PublicIP); epDest != "" {
+		out.ExternalProxyDest = epDest
+		out.ExternalProxyPort = port
+		out.ExternalProxyRemark = "Iran"
+	}
+	writeOK(w, out)
+}
+
+// xuiPanelURLHost returns the host of the panel URL (the foreign x-ui server)
+// when it is usable as a direct-download address; loopback is skipped.
+func xuiPanelURLHost(rawURL string) string {
+	u, err := url.Parse(strings.TrimSpace(rawURL))
+	if err != nil {
+		return ""
+	}
+	h := strings.Trim(strings.TrimSpace(u.Hostname()), "[]")
+	if h == "" || strings.EqualFold(h, "localhost") {
+		return ""
+	}
+	if ip := net.ParseIP(h); ip != nil && (ip.IsLoopback() || ip.IsUnspecified()) {
+		return ""
+	}
+	return h
 }
 
 func (s *Server) handleXUIInboundDelete(w http.ResponseWriter, r *http.Request) {
@@ -663,12 +954,25 @@ func xuiInboundHost(inb *model.XUIInbound) string {
 	return ""
 }
 
+// xuiNetworkForTunnel resolves the foreign node public IP (direct download
+// endpoint) and the Iran hub public IP (externalProxy endpoint) for a tunnel.
+func (s *Server) xuiNetworkForTunnel(t model.Tunnel) (nodePublicIP, hubPublicIP string) {
+	if node, ok := s.store.Node(t.NodeID); ok {
+		nodePublicIP = strings.TrimSpace(node.PublicIP)
+	}
+	hubPublicIP = strings.TrimSpace(s.store.Settings().PublicIP)
+	if hubPublicIP == "" {
+		hubPublicIP = strings.TrimSpace(t.HubPublicIP)
+	}
+	return nodePublicIP, hubPublicIP
+}
+
 // xuiSpecForTunnel builds the InboundSpec for a tunnel. Missing Xray keys are
 // filled from engine defaults first so legacy tunnels can still be created in
 // the panel. The host (XHTTP host / auto domain) is resolved in this order:
 // explicit settings.Domain, the owned inbound's current host, the panel URL
 // hostname (when it is not an IP), and finally the tunnel SNI.
-func xuiSpecForTunnel(t model.Tunnel, settings model.XUISettings, preferred int64, owned bool, ownedHost string) (xui.InboundSpec, error) {
+func xuiSpecForTunnel(t model.Tunnel, settings model.XUISettings, preferred int64, owned bool, ownedHost, nodePublicIP, hubPublicIP string) (xui.InboundSpec, error) {
 	tunnel.EnsureEngineDefaults(&t)
 	cfg := t.EngineConfig
 	if cfg == nil {
@@ -688,7 +992,7 @@ func xuiSpecForTunnel(t model.Tunnel, settings model.XUISettings, preferred int6
 	}
 	path := strings.TrimSpace(strVal(cfg["path"]))
 	if path == "" {
-		path = "/xhttp"
+		path = xui.DefaultXHTTPPath
 	}
 	if !strings.HasPrefix(path, "/") {
 		path = "/" + path
@@ -716,7 +1020,13 @@ func xuiSpecForTunnel(t model.Tunnel, settings model.XUISettings, preferred int6
 	if settings.Protocol != "" {
 		proto = settings.Protocol
 	}
-	return xui.InboundSpec{
+	pubKey := strings.TrimSpace(strVal(cfg["public_key"]))
+	if pubKey == "" {
+		if derived, derr := xui.PublicKeyFromPrivate(privateKey); derr == nil {
+			pubKey = derived
+		}
+	}
+	spec := xui.InboundSpec{
 		PreferredID:    preferred,
 		PreferredOwned: owned && preferred > 0,
 		Tag:            "speedvpn-" + t.ID,
@@ -729,13 +1039,33 @@ func xuiSpecForTunnel(t model.Tunnel, settings model.XUISettings, preferred int6
 		XHTTP:          direct,
 		Path:           path,
 		Host:           host,
-		Mode:           "stream-up",
+		Mode:           xui.DefaultXHTTPMode,
 		SNI:            sni,
 		Dest:           dest,
 		PrivateKey:     privateKey,
-		PublicKey:      strings.TrimSpace(strVal(cfg["public_key"])),
+		PublicKey:      pubKey,
 		ShortID:        shortID,
-	}, nil
+	}
+	if direct {
+		// Download leg goes straight to the foreign node's public endpoint.
+		if addr := strings.TrimSpace(nodePublicIP); addr != "" {
+			spec.DownloadAddr = addr
+			spec.DownloadPort = t.TargetPort
+		}
+		// Upload leg is advertised through the Iran relay hub endpoint.
+		if hub := strings.TrimSpace(hubPublicIP); hub != "" {
+			port := t.PublicPort
+			if port == 0 {
+				port = t.TargetPort
+			}
+			if port >= 1 && port <= 65535 {
+				spec.ExternalProxyDest = hub
+				spec.ExternalProxyPort = port
+				spec.ExternalProxyRemark = "Iran"
+			}
+		}
+	}
+	return spec, nil
 }
 
 // ensureXUIForTunnel finds or creates the x-ui / 3x-ui inbound matching an
@@ -747,28 +1077,16 @@ func (s *Server) ensureXUIForTunnel(ctx context.Context, t model.Tunnel, setting
 	if err != nil {
 		return t, res, err
 	}
-	// The configurable inbound_id is only a fallback for the first tunnel that
-	// does not own an inbound yet. If another tunnel already owns it, this
-	// tunnel gets its own auto-created inbound to avoid cross-wiring ports.
+	// Every tunnel owns its own inbound. Only the inbound ID persisted on the
+	// tunnel itself (after it was created) is reused; the old account-level
+	// settings.InboundID shared fallback is intentionally ignored so a new
+	// tunnel never attaches its client to a pre-existing inbound. Such a
+	// tunnel gets a brand-new inbound (SpeedvpnNew, SpeedvpnNew2, ...).
 	preferred := int64(0)
 	owned := false
 	if id, ok := cfgInt64(t.EngineConfig["xui_inbound_id"]); ok && id > 0 {
 		preferred = id
 		owned = true
-	} else if settings.InboundID > 0 {
-		usedByOther := false
-		for _, other := range s.store.Tunnels() {
-			if other.ID == t.ID || other.Engine != model.EngineXray {
-				continue
-			}
-			if oid, ok := cfgInt64(other.EngineConfig["xui_inbound_id"]); ok && oid == settings.InboundID {
-				usedByOther = true
-				break
-			}
-		}
-		if !usedByOther {
-			preferred = settings.InboundID
-		}
 	}
 	cctx, cancel := context.WithTimeout(ctx, 25*time.Second)
 	defer cancel()
@@ -781,7 +1099,8 @@ func (s *Server) ensureXUIForTunnel(ctx context.Context, t model.Tunnel, setting
 			ownedHost = xuiInboundHost(inb)
 		}
 	}
-	spec, err := xuiSpecForTunnel(t, settings, preferred, owned, ownedHost)
+	nodePublicIP, hubPublicIP := s.xuiNetworkForTunnel(t)
+	spec, err := xuiSpecForTunnel(t, settings, preferred, owned, ownedHost, nodePublicIP, hubPublicIP)
 	if err != nil {
 		return t, res, err
 	}

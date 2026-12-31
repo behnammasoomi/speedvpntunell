@@ -333,8 +333,8 @@ func TestXrayDirectDownloadConfigAndLinks(t *testing.T) {
 		t.Fatal("DirectDownload should be enabled")
 	}
 	path := str(tun.EngineConfig["path"])
-	if !strings.HasPrefix(path, "/") || len(path) < 8 {
-		t.Fatalf("expected generated XHTTP path, got %q", path)
+	if path != "/" {
+		t.Fatalf("expected default XHTTP path /, got %q", path)
 	}
 
 	// Server config: XHTTP + REALITY on 0.0.0.0, no flow, no downloadSettings.
@@ -365,7 +365,7 @@ func TestXrayDirectDownloadConfigAndLinks(t *testing.T) {
 		t.Fatalf("realitySettings missing: %+v", stream)
 	}
 	xhttp := stream["xhttpSettings"].(map[string]any)
-	if xhttp["path"] != path || xhttp["mode"] != "stream-up" {
+	if xhttp["path"] != path || xhttp["mode"] != "auto" {
 		t.Fatalf("unexpected xhttpSettings: %+v", xhttp)
 	}
 	if _, ok := stream["xhttpSettings"].(map[string]any)["downloadSettings"]; ok {
@@ -388,14 +388,14 @@ func TestXrayDirectDownloadConfigAndLinks(t *testing.T) {
 		t.Fatalf("unexpected direct link target: %s", direct)
 	}
 	q := u.Query()
-	if q.Get("type") != "xhttp" || q.Get("path") != path || q.Get("mode") != "stream-up" || q.Get("flow") != "" {
+	if q.Get("type") != "xhttp" || q.Get("path") != path || q.Get("mode") != "auto" || q.Get("flow") != "" {
 		t.Fatalf("unexpected direct link query: %v", q)
 	}
 	var extra map[string]any
 	if err := json.Unmarshal([]byte(q.Get("extra")), &extra); err != nil {
 		t.Fatalf("direct link extra is not JSON: %v (%q)", err, q.Get("extra"))
 	}
-	if extra["mode"] != "stream-up" {
+	if extra["mode"] != "auto" {
 		t.Fatalf("unexpected extra mode: %+v", extra)
 	}
 	ds, ok := extra["downloadSettings"].(map[string]any)
@@ -411,7 +411,7 @@ func TestXrayDirectDownloadConfigAndLinks(t *testing.T) {
 		t.Fatalf("unexpected download realitySettings: %+v", rs)
 	}
 	dhs := ds["xhttpSettings"].(map[string]any)
-	if dhs["path"] != path || dhs["mode"] != "stream-up" {
+	if dhs["path"] != path || dhs["mode"] != "auto" {
 		t.Fatalf("unexpected download xhttpSettings: %+v", dhs)
 	}
 	if q.Get("pbk") != str(tun.EngineConfig["public_key"]) || q.Get("sid") != str(tun.EngineConfig["short_id"]) ||
@@ -426,7 +426,7 @@ func TestXrayDirectDownloadConfigAndLinks(t *testing.T) {
 		t.Fatalf("parse spare link: %v", err)
 	}
 	sq := su.Query()
-	if su.Host != "203.0.113.10:9443" || sq.Get("type") != "xhttp" || sq.Get("path") != path || sq.Get("mode") != "stream-up" || sq.Get("flow") != "" {
+	if su.Host != "203.0.113.10:9443" || sq.Get("type") != "xhttp" || sq.Get("path") != path || sq.Get("mode") != "auto" || sq.Get("flow") != "" {
 		t.Fatalf("unexpected spare link: %s", spare)
 	}
 	var spareExtra map[string]any

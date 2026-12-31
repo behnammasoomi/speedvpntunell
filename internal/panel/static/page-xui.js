@@ -58,7 +58,7 @@
       '<small class="hint">' + (hasPass ? 'رمز فعلی ذخیره شده است و نمایش داده نمی‌شود؛ خالی بگذارید تا تغییر نکند.' : 'رمز فقط روی سرور ایران ذخیره می‌شود و در پاسخ‌های API برگردانده نمی‌شود.') + '</small></label>' +
       '<label class="field"><span>مسیر پایه پنل (Web Base Path)</span><input type="text" name="web_base_path" class="ltr" dir="ltr" value="' + S.esc(x.web_base_path || '') + '" placeholder="خالی = بدون مسیر (یا مسیر داخل URL)"><small class="hint">مسیر مخفی پنل x-ui / 3x-ui؛ فقط حروف انگلیسی، عدد، - _ / (مثلاً secret یا xui).</small></label>' +
       '<label class="field"><span>دامنه/هاست XHTTP (اختیاری)</span><input type="text" name="domain" class="ltr" dir="ltr" value="' + S.esc(x.domain || '') + '" placeholder="خالی = تشخیص خودکار"><small class="hint">در اینباند XHTTP به‌عنوان host استفاده می‌شود؛ خالی بماند تا به‌صورت خودکار از اینباند موجود، دامنه پنل یا SNI تونل تشخیص داده شود.</small></label>' +
-      '<label class="field"><span>شناسه اینباند پیش‌فرض (اختیاری)</span><input type="number" name="inbound_id" min="0" value="' + S.esc(String(x.inbound_id || 0)) + '"><small class="hint">۰ = خودکار. اگر مقدار بدهید، اولین تونل Xray از این اینباند استفاده/به‌روزرسانی می‌کند؛ تونل‌های بعدی اینباند مستقل خودشان را می‌سازند.</small></label>' +
+      '<label class="field"><span>شناسه اینباند پیش‌فرض (منسوخ — اختیاری)</span><input type="number" name="inbound_id" min="0" value="' + S.esc(String(x.inbound_id || 0)) + '"><small class="hint">برای سازگاری با نسخه‌های قبلی نگه داشته شده و دیگر برای تونل‌ها استفاده نمی‌شود: هر تونل Xray اینباند مستقل خودش را می‌سازد و کاربر جدید هرگز به اینباند قدیمی اضافه نمی‌شود.</small></label>' +
       '<div class="field full"><span>پروتکل اینباند خودکار</span><span class="mono">VLESS + REALITY (TCP یا XHTTP)</span>' +
       '<small class="hint">ساخت خودکار فقط VLESS + REALITY را پشتیبانی می‌کند؛ کلیدها، UUID، پورت و Short ID از خود تونل Xray گرفته می‌شوند تا لینک‌های کلاینت بدون تغییر کار کنند.</small></div>' +
       '<div class="field full row">' +
@@ -70,7 +70,7 @@
       '<button type="submit" class="btn btn-primary">' + S.icon('check') + ' ذخیره تنظیمات</button>' +
       '<button type="button" class="btn btn-ghost" id="xui-test-btn">تست اتصال</button>' +
       '</div>' +
-      '<div class="form-note mt-12">وقتی «ساخت خودکار» فعال باشد، هنگام راه‌اندازی هر تونل Xray ابتدا اینباند متناظر (بر اساس شناسه ذخیره‌شده، Tag یا Remark) در پنل x-ui یا 3x-ui پیدا یا ساخته می‌شود؛ نام اینباندهای جدید به‌ترتیب <span class="mono">SpeedvpnNew</span>، <span class="mono">SpeedvpnNew2</span>، … است و کاربر تونل با همان UUID داخل آن ثبت می‌شود. سپس Xray داخلی سرور خارج اجرا نمی‌شود چون پنل خودش پورت را روی <span class="mono">0.0.0.0</span> گوش می‌دهد. اگر پنل در دسترس نباشد، تونل تازه با هشدار به Xray داخلی برمی‌گردد و تونلی که قبلاً مدیریت پنل بوده مدیریت‌شده می‌ماند.</div>' +
+      '<div class="form-note mt-12">وقتی «ساخت خودکار» فعال باشد، هنگام راه‌اندازی هر تونل Xray یک اینباند مستقل برای همان تونل در پنل x-ui یا 3x-ui ساخته می‌شود (نام‌های <span class="mono">SpeedvpnNew</span>، <span class="mono">SpeedvpnNew2</span>، …) و هیچ کاربری به اینباند قدیمی یا مشترک اضافه نمی‌شود. برای تونل‌های دانلود مستقیم همه تنظیمات XHTTP + REALITY به‌صورت خودکار پر می‌شوند: مسیر <span class="mono">/</span>، حالت <span class="mono">auto</span>، <span class="mono">downloadSettings</span> با IP عمومی نود خارج، <span class="mono">sockopt</span> با <span class="mono">bbr</span> و <span class="mono">externalProxy</span> با IP عمومی ایران. سپس Xray داخلی سرور خارج اجرا نمی‌شود چون پنل خودش پورت را روی <span class="mono">0.0.0.0</span> گوش می‌دهد. اگر پنل در دسترس نباشد، تونل تازه با هشدار به Xray داخلی برمی‌گردد و تونلی که قبلاً مدیریت پنل بوده مدیریت‌شده می‌ماند.</div>' +
       '</form>' +
       '</div>';
   }
@@ -176,25 +176,36 @@
     } else {
       body += inbounds.map(inboundCard).join('');
     }
-    body += '<details class="acc mt-12"><summary>ساخت اینباند جدید VLESS + REALITY در x-ui / 3x-ui</summary><div class="acc-body">' +
+    var xrayTunnels = (data.tunnels || []).filter(function (t) { return t.engine === 'xray'; });
+    var tunnelOptions = '<option value="">بدون تونل — مقادیر پیش‌فرض خودکار</option>' + xrayTunnels.map(function (t) {
+      return '<option value="' + S.esc(t.id) + '">' + S.esc((t.name || t.id) + (t.direct_download ? ' — دانلود مستقیم (XHTTP)' : '')) + '</option>';
+    }).join('');
+    body += '<details class="acc mt-12" id="xui-build-acc"><summary>ساخت اینباند جدید VLESS + REALITY در x-ui / 3x-ui (پر شدن خودکار همه مقادیر)</summary><div class="acc-body">' +
       '<form id="xui-build-form" novalidate>' +
       '<div class="form-grid">' +
+      '<label class="field full"><span>پر کردن خودکار از تونل Xray (اختیاری)</span><select name="tunnel_id">' + tunnelOptions + '</select><small class="hint">با انتخاب تونل، پورت، کلیدها، SNI، Dest، Short ID، ایمیل، مسیر/حالت XHTTP، دانلود مستقیم و External Proxy ایران به‌صورت خودکار از همان تونل پر می‌شوند.</small></label>' +
       '<label class="field"><span>پورت *</span><input type="number" name="port" min="1" max="65535" required placeholder="مثلاً 10443"></label>' +
-      '<label class="field"><span>نام / Remark *</span><input type="text" name="remark" maxlength="120" required placeholder="مثلاً Tunnel Germany"></label>' +
-      '<label class="field"><span>دامنه SNI *</span><input type="text" name="sni" class="ltr" dir="ltr" required value="www.cloudflare.com" placeholder="www.cloudflare.com"></label>' +
-      '<label class="field"><span>Dest (اختیاری)</span><input type="text" name="dest" class="ltr" dir="ltr" placeholder="خالی = SNI:443"></label>' +
-      '<label class="field full"><span>کلید خصوصی Reality (private_key) *</span><input type="password" name="private_key" class="ltr" dir="ltr" autocomplete="off" required placeholder="خروجی xray x25519"><small class="hint">کلیدهای Reality را با دستور <span class="mono">xray x25519</span> روی سرور بسازید؛ کلید خصوصی فقط به x-ui / 3x-ui ارسال می‌شود و در پاسخ‌های این صفحه نمایش داده نمی‌شود.</small></label>' +
-      '<label class="field"><span>Short ID *</span><input type="text" name="short_id" class="ltr" dir="ltr" required value="' + randomHex(8) + '"><small class="hint">هگز با طول زوج (حداقل ۲ رقم، معمولاً ۸ رقم).</small></label>' +
-      '<label class="field"><span>ایمیل کاربر اول (اختیاری)</span><input type="text" name="email" class="ltr" dir="ltr" placeholder="خالی = svp-xxxxxx"></label>' +
-      '<div class="field full row"><label class="check"><input type="checkbox" name="xhttp"> استفاده از XHTTP (دانلود مستقیم)</label></div>' +
-      '<label class="field"><span>مسیر XHTTP</span><input type="text" name="path" class="ltr" dir="ltr" value="/xhttp" placeholder="/xhttp"><small class="hint">فقط وقتی XHTTP فعال است استفاده می‌شود.</small></label>' +
-      '<label class="field"><span>حالت XHTTP</span><select name="mode"><option value="stream-up">stream-up</option><option value="auto">auto</option><option value="packet-up">packet-up</option></select></label>' +
-      '<label class="field"><span>Tag (اختیاری)</span><input type="text" name="tag" class="ltr" dir="ltr" placeholder="خالی = speedvpn-remark"></label>' +
+      '<label class="field"><span>نام / Remark (خودکار)</span><input type="text" name="remark" maxlength="120" placeholder="SpeedvpnNew"></label>' +
+      '<label class="field"><span>دامنه SNI (خودکار)</span><input type="text" name="sni" class="ltr" dir="ltr" placeholder="www.cloudflare.com"></label>' +
+      '<label class="field"><span>Dest (خودکار)</span><input type="text" name="dest" class="ltr" dir="ltr" placeholder="خالی = SNI:443"></label>' +
+      '<label class="field"><span>Short ID (خودکار)</span><input type="text" name="short_id" class="ltr" dir="ltr" placeholder="هگز ۸ رقمی"><small class="hint">به‌صورت خودکار تولید می‌شود؛ هگز با طول زوج (حداکثر ۱۶ رقم).</small></label>' +
+      '<label class="field"><span>ایمیل کاربر اول (خودکار)</span><input type="text" name="email" class="ltr" dir="ltr" placeholder="svp-xxxxxx"></label>' +
+      '<label class="field full"><span>کلید خصوصی Reality (اختیاری — خودکار ساخته می‌شود)</span><input type="password" name="private_key" class="ltr" dir="ltr" autocomplete="off" placeholder="خالی بگذارید؛ کلید X25519 در سرور ساخته می‌شود"><small class="hint">نیازی به اجرای <span class="mono">xray x25519</span> نیست؛ جفت‌کلید X25519 در سرور ساخته می‌شود و کلید خصوصی هرگز به این صفحه برنمی‌گردد. اگر تونل انتخاب شود، از کلیدهای همان تونل استفاده می‌شود.</small></label>' +
+      '<div class="field full row"><label class="check"><input type="checkbox" name="xhttp" checked> استفاده از XHTTP (دانلود مستقیم)</label></div>' +
+      '<label class="field"><span>مسیر XHTTP</span><input type="text" name="path" class="ltr" dir="ltr" placeholder="/"><small class="hint">پیش‌فرض <span class="mono">/</span>؛ با لینک‌های کلاینت همین پنل یکسان است.</small></label>' +
+      '<label class="field"><span>حالت XHTTP</span><select name="mode"><option value="auto">auto</option><option value="stream-up">stream-up</option><option value="packet-up">packet-up</option></select></label>' +
+      '<label class="field"><span>Tag (خودکار)</span><input type="text" name="tag" class="ltr" dir="ltr" placeholder="خالی = خودکار"></label>' +
+      '<label class="field"><span>IP نود خارج / Download address (خودکار)</span><input type="text" name="download_addr" class="ltr" dir="ltr" placeholder="IP عمومی سرور خارج"><small class="hint">مقصد دانلود مستقیم در <span class="mono">downloadSettings</span>؛ با انتخاب تونل خودکار پر می‌شود.</small></label>' +
+      '<label class="field"><span>پورت دانلود مستقیم (خودکار)</span><input type="number" name="download_port" min="1" max="65535" placeholder="همان پورت اینباند"></label>' +
+      '<label class="field"><span>IP ایران / External Proxy (خودکار)</span><input type="text" name="external_proxy_dest" class="ltr" dir="ltr" placeholder="IP عمومی سرور ایران"><small class="hint">در <span class="mono">externalProxy</span> برای مسیر آپلود از ایران ثبت می‌شود.</small></label>' +
+      '<label class="field"><span>پورت External Proxy (خودکار)</span><input type="number" name="external_proxy_port" min="1" max="65535" placeholder="همان پورت اینباند"></label>' +
+      '<input type="hidden" name="public_key" value="">' +
+      '<input type="hidden" name="external_proxy_remark" value="">' +
       '<div class="field full"><button type="submit" class="btn btn-primary">' + S.icon('plus') + ' ساخت اینباند در x-ui / 3x-ui</button></div>' +
       '</div>' +
       '<div class="form-error" id="xui-build-err" hidden></div>' +
       '</form>' +
-      '<div class="form-note">این فرم برای ساخت دستی اینباند عمومی است. برای تونل‌های Xray همین پنل نیازی به وارد کردن کلید ندارید؛ کلیدها از خود تونل خوانده می‌شوند.</div>' +
+      '<div class="form-note">همه مقادیر (SNI، Dest، کلیدهای Reality، Short ID، ایمیل، مسیر و حالت XHTTP، Tag، Download Settings و External Proxy ایران) هنگام باز شدن فرم خودکار پر می‌شوند و هنگام ساخت هم در صورت خالی بودن در سرور ساخته می‌شوند؛ فقط پورت را در صورت نیاز تغییر دهید. برای تونل‌های Xray کلیدها از خود تونل خوانده می‌شوند.</div>' +
       '</div></details>';
     return '<div class="card mt-20">' + head + body + '</div>';
   }
@@ -235,7 +246,8 @@
       '<li>آدرس، نام کاربری و رمز پنل x-ui / 3x-ui را وارد کنید و «تست اتصال» و سپس «ذخیره تنظیمات» را بزنید.</li>' +
       '<li>گزینه‌های «اتصال فعال» و «ساخت/یافتن خودکار» را روشن کنید.</li>' +
       '<li>یک تونل با موتور Xray بسازید و آن را راه‌اندازی کنید.</li>' +
-      '<li>پنل ابتدا اینباند را با شناسه ذخیره‌شده، Tag یا Remark پیدا می‌کند؛ اگر نبود با پورت، UUID، کلیدهای Reality و تنظیمات XHTTP همان تونل و نام خودکار SpeedvpnNew (و در صورت تکراری بودن SpeedvpnNew2، SpeedvpnNew3، …) می‌سازد و کاربر را داخلش ثبت می‌کند. دامنه XHTTP هم در صورت خالی بودن به‌صورت خودکار تشخیص داده می‌شود.</li>' +
+      '<li>هر تونل Xray اینباند مستقل خودش را دارد: پنل فقط اینباندی را به‌روزرسانی می‌کند که قبلاً برای همان تونل ساخته شده (شناسه ذخیره‌شده روی تونل، Tag یا ایمیل/UUID کاربر همان تونل). اگر تونل اینباند نداشته باشد، یک اینباند کاملاً جدید با نام خودکار SpeedvpnNew (و سپس SpeedvpnNew2، SpeedvpnNew3، …) ساخته می‌شود و کاربر تونل داخل همان اینباند جدید ثبت می‌شود — نه اینباند قدیمی.</li>' +
+      '<li>برای تونل‌های دانلود مستقیم، اینباند جدید به‌صورت خودکار با XHTTP، REALITY (کلیدها، SNI، Dest، Short ID، SpiderX)، مسیر <span class="mono">/</span>، حالت <span class="mono">auto</span>، <span class="mono">downloadSettings</span> با IP عمومی نود خارج، <span class="mono">sockopt: bbr</span> و <span class="mono">externalProxy</span> با IP عمومی ایران (همان IP سرور ایران یا HubPublicIP تونل) پر می‌شود تا لینک‌های کلاینت پنل دقیقاً با آن هم‌خوان باشند.</li>' +
       '<li>Xray داخلی سرور خارج دیگر اجرا نمی‌شود (x-ui / 3x-ui خودش پورت را گوش می‌دهد) و تونل با برچسب «مدیریت x-ui / 3x-ui» نمایش داده می‌شود.</li>' +
       '<li>اگر اتصال به x-ui / 3x-ui برقرار نشود، هشدار نمایش داده می‌شود، خطا در فیلد <span class="mono">xui_last_error</span> می‌ماند و برای تونلی که هنوز مدیریت پنل نبوده Xray داخلی سرور خارج جایگزین می‌شود.</li>' +
       '</ol>' +
@@ -250,6 +262,53 @@
     var out = {};
     fd.forEach(function (v, k) { out[k] = typeof v === 'string' ? v : ''; });
     return out;
+  }
+
+  // fillBuildForm applies auto-generated defaults (or tunnel-derived values)
+  // to the manual build form so the operator never types keys/paths by hand.
+  function fillBuildForm(d) {
+    var form = document.getElementById('xui-build-form');
+    if (!form || !d) return;
+    var f = form.elements;
+    function set(n, v) { if (f[n]) f[n].value = (v === undefined || v === null) ? '' : String(v); }
+    set('port', d.port || '');
+    set('remark', d.remark || '');
+    set('tag', d.tag || '');
+    set('email', d.email || '');
+    set('sni', d.sni || '');
+    set('dest', d.dest || '');
+    set('short_id', d.short_id || '');
+    set('public_key', d.public_key || '');
+    set('path', d.path || '/');
+    set('mode', d.mode || 'auto');
+    set('download_addr', d.download_addr || '');
+    set('download_port', d.download_port || '');
+    set('external_proxy_dest', d.external_proxy_dest || '');
+    set('external_proxy_port', d.external_proxy_port || '');
+    set('external_proxy_remark', d.external_proxy_remark || 'Iran');
+    if (f['xhttp']) f['xhttp'].checked = d.xhttp !== false;
+    if (d.tunnel_id && f['tunnel_id']) f['tunnel_id'].value = d.tunnel_id;
+    if (f['private_key']) {
+      f['private_key'].value = '';
+      f['private_key'].placeholder = d.tunnel_id
+        ? 'خالی بگذارید؛ از کلیدهای همین تونل استفاده می‌شود'
+        : 'خالی بگذارید؛ کلید X25519 در سرور ساخته می‌شود';
+    }
+  }
+
+  function prefillBuildForm(tunnelId) {
+    var q = tunnelId ? ('?tunnel_id=' + encodeURIComponent(tunnelId)) : '';
+    return S.api('/xui/build-defaults' + q).then(function (r) {
+      var form = document.getElementById('xui-build-form');
+      if (!form) return;
+      // Ignore stale responses if the operator already switched the tunnel.
+      var sel = form.elements ? form.elements['tunnel_id'] : null;
+      if (sel && String(sel.value || '') !== String(tunnelId || '')) return;
+      fillBuildForm(r || {});
+    }, function () {
+      // The form still works if defaults cannot be fetched: the server
+      // generates every missing value on submit.
+    });
   }
 
   function settingsPayload(v) {
@@ -269,6 +328,13 @@
     render: function (root) {
       var alive = true;
       var state = { settings: null, tunnels: [], inbounds: [], inboundsError: '', xray: null, xrayError: '' };
+
+      function paint() {
+        if (!alive) return;
+        root.innerHTML = pageHtml(state);
+        var sel = root.querySelector('#xui-build-form [name="tunnel_id"]');
+        if (sel) prefillBuildForm(sel.value || '');
+      }
 
       function loadXray() {
         if (!state.settings || !state.settings.url || !state.settings.username || !state.settings.has_password) return Promise.resolve();
@@ -306,7 +372,7 @@
           }
         }).then(function () {
           if (!alive) return;
-          root.innerHTML = pageHtml(state);
+          paint();
         });
       }
 
@@ -358,17 +424,20 @@
             sni: String(v.sni || '').trim(),
             dest: String(v.dest || '').trim(),
             private_key: String(v.private_key || '').trim(),
+            public_key: String(v.public_key || '').trim(),
             short_id: String(v.short_id || '').trim(),
             xhttp: v.xhttp === 'on',
             path: String(v.path || '').trim(),
-            mode: String(v.mode || 'stream-up')
+            mode: String(v.mode || 'auto'),
+            tunnel_id: String(v.tunnel_id || '').trim(),
+            download_addr: String(v.download_addr || '').trim(),
+            download_port: Number(v.download_port || 0) || 0,
+            external_proxy_dest: String(v.external_proxy_dest || '').trim(),
+            external_proxy_port: Number(v.external_proxy_port || 0) || 0,
+            external_proxy_remark: String(v.external_proxy_remark || '').trim()
           };
           if (!build.port || build.port < 1 || build.port > 65535) {
             if (berr) { berr.textContent = 'پورت اینباند باید بین ۱ تا ۶۵۵۳۵ باشد.'; berr.hidden = false; }
-            return;
-          }
-          if (!build.remark || !build.sni || !build.private_key || !build.short_id) {
-            if (berr) { berr.textContent = 'نام، دامنه SNI، کلید خصوصی Reality و Short ID الزامی هستند.'; berr.hidden = false; }
             return;
           }
           S.busy(bbtn, true, 'در حال ساخت…');
@@ -377,7 +446,7 @@
             S.toast('اینباند #' + ((r && r.id) || '') + ' در x-ui / 3x-ui ساخته شد.', 'ok');
             reloadInbounds().then(function () {
               if (!alive) return;
-              root.innerHTML = pageHtml(state);
+              paint();
             });
           }, function (e) {
             if (!alive) return;
@@ -402,7 +471,7 @@
             S.toast('کاربر به اینباند اضافه شد.', 'ok');
             reloadInbounds().then(function () {
               if (!alive) return;
-              root.innerHTML = pageHtml(state);
+              paint();
             });
           }, function (e) {
             if (!alive) return;
@@ -411,6 +480,16 @@
           });
           return;
         }
+      };
+
+      root.onchange = function (ev) {
+        var t = ev.target;
+        if (!t || t.name !== 'tunnel_id') return;
+        var form = t.closest && t.closest('#xui-build-form');
+        if (!form) return;
+        var priv = form.elements['private_key'];
+        if (priv) priv.value = '';
+        prefillBuildForm(t.value || '');
       };
 
       root.onclick = function (ev) {
@@ -442,7 +521,7 @@
           S.busy(btn, true, '');
           Promise.all([reloadInbounds(), loadXray()]).then(function () {
             if (!alive) return;
-            root.innerHTML = pageHtml(state);
+            paint();
             S.toast('لیست اینباندها تازه‌سازی شد.', 'ok', 2200);
           }, function (e) {
             if (!alive) return;
@@ -489,7 +568,7 @@
               S.toast('اینباند #' + id + ' حذف شد.', 'ok');
               reloadInbounds().then(function () {
                 if (!alive) return;
-                root.innerHTML = pageHtml(state);
+                paint();
               });
             }, function (e) {
               if (!alive) return;
@@ -515,7 +594,7 @@
               S.toast('کاربر حذف شد.', 'ok');
               reloadInbounds().then(function () {
                 if (!alive) return;
-                root.innerHTML = pageHtml(state);
+                paint();
               });
             }, function (e) {
               if (!alive) return;
@@ -551,7 +630,7 @@
         if (b) b.addEventListener('click', function () { root.innerHTML = S.loadingHtml(); load(); });
       });
       S.currentRefresh = function () { return load(); };
-      this.destroy = function () { alive = false; root.onsubmit = null; root.onclick = null; };
+      this.destroy = function () { alive = false; root.onsubmit = null; root.onclick = null; root.onchange = null; };
     }
   };
 })();

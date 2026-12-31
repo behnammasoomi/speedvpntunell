@@ -2,6 +2,9 @@ package xui
 
 import (
 	"context"
+	"crypto/ecdh"
+	"crypto/rand"
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -499,5 +502,28 @@ func TestBuildInboundValidation(t *testing.T) {
 	spec.Protocol = "trojan"
 	if _, err := BuildInbound(spec); err == nil {
 		t.Fatal("expected unsupported protocol error")
+	}
+}
+
+func TestPublicKeyFromPrivateDerivesRealityPublicKey(t *testing.T) {
+	key, err := ecdh.X25519().GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rawPriv := base64.RawURLEncoding.EncodeToString(key.Bytes())
+	want := base64.RawURLEncoding.EncodeToString(key.PublicKey().Bytes())
+	got, err := PublicKeyFromPrivate(rawPriv)
+	if err != nil || got != want {
+		t.Fatalf("derive public key: got %q want %q err=%v", got, want, err)
+	}
+	// Padded base64 input from older tools is accepted too.
+	padded := base64.URLEncoding.EncodeToString(key.Bytes())
+	if got2, err := PublicKeyFromPrivate(padded); err != nil || got2 != want {
+		t.Fatalf("derive padded public key: got %q want %q err=%v", got2, want, err)
+	}
+	for _, bad := range []string{"", "not-a-key", base64.RawURLEncoding.EncodeToString([]byte("short"))} {
+		if _, err := PublicKeyFromPrivate(bad); err == nil {
+			t.Fatalf("expected error for invalid private key %q", bad)
+		}
 	}
 }

@@ -344,6 +344,7 @@ func (s *Server) apiHandler() http.Handler {
 	mux.HandleFunc("PUT /api/xui/settings", s.requireAuth(s.handleXUISettingsUpdate))
 	mux.HandleFunc("POST /api/xui/test", s.requireAuth(s.handleXUITest))
 	mux.HandleFunc("GET /api/xui/inbounds", s.requireAuth(s.handleXUIInboundsList))
+	mux.HandleFunc("GET /api/xui/build-defaults", s.requireAuth(s.handleXUIBuildDefaults))
 	mux.HandleFunc("POST /api/xui/inbounds", s.requireAuth(s.handleXUIInboundCreate))
 	mux.HandleFunc("DELETE /api/xui/inbounds/{id}", s.requireAuth(s.handleXUIInboundDelete))
 	mux.HandleFunc("POST /api/xui/inbounds/{id}/clients", s.requireAuth(s.handleXUIClientAdd))

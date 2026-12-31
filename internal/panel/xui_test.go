@@ -12,6 +12,7 @@ import (
 	"testing"
 
 	"speedvpntunell/internal/model"
+	"speedvpntunell/internal/xui"
 )
 
 type fakeXUIPanel struct {
@@ -578,7 +579,11 @@ func TestPanelXUIAutoInboundFallbackAndLocalFallback(t *testing.T) {
 		"engine_config": map[string]any{"direct_download": true},
 	})
 	expectStatus(t, "create direct xray tunnel", resp, http.StatusCreated)
-	directID := resp.obj(t)["tunnel"].(map[string]any)["id"].(string)
+	directTun := resp.obj(t)["tunnel"].(map[string]any)
+	directID := directTun["id"].(string)
+	directCfg := directTun["engine_config"].(map[string]any)
+	directPublicKey := directCfg["public_key"].(string)
+	directPrivateKey := directCfg["private_key"].(string)
 	resp = p.request(http.MethodPost, "/panel/api/tunnels/"+directID+"/apply", nil)
 	expectStatus(t, "apply direct xray tunnel", resp, http.StatusOK)
 	fake.mu.Lock()
@@ -602,6 +607,52 @@ func TestPanelXUIAutoInboundFallbackAndLocalFallback(t *testing.T) {
 	directClients := parseSettingsClients(t, directInb.Settings)
 	if len(directClients) != 1 || directClients[0]["flow"] != "" {
 		t.Fatalf("xhttp client must have empty flow: %+v", directClients)
+	}
+	// Direct download inbounds carry the full XHTTP + REALITY configuration:
+	// path "/", mode "auto", downloadSettings pointed at the foreign node,
+	// sockopt bbr and externalProxy pointed at the Iran hub.
+	if directStream["security"] != "reality" {
+		t.Fatalf("direct inbound should use reality: %+v", directStream)
+	}
+	directReality := directStream["realitySettings"].(map[string]any)
+	if directReality["target"] != serverName+":443" || directReality["dest"] != serverName+":443" {
+		t.Fatalf("direct reality target/dest mismatch: %+v", directReality)
+	}
+	if rset, _ := directReality["settings"].(map[string]any); rset["fingerprint"] != "chrome" || rset["spiderX"] != "/" || rset["publicKey"] == "" {
+		t.Fatalf("direct reality client settings mismatch: %+v", directReality["settings"])
+	}
+	if sock, _ := directStream["sockopt"].(map[string]any); sock["tcpcongestion"] != "bbr" {
+		t.Fatalf("direct inbound sockopt should use bbr: %+v", directStream["sockopt"])
+	}
+	directXHTTP := directStream["xhttpSettings"].(map[string]any)
+	if directXHTTP["path"] != "/" || directXHTTP["mode"] != "auto" {
+		t.Fatalf("direct inbound XHTTP path/mode mismatch: %+v", directXHTTP)
+	}
+	dl, _ := directXHTTP["downloadSettings"].(map[string]any)
+	if dl["address"] != "198.51.100.20" || int(dl["port"].(float64)) != 18443 || dl["network"] != "xhttp" || dl["security"] != "reality" {
+		t.Fatalf("downloadSettings mismatch: %+v", dl)
+	}
+	dlReality, _ := dl["realitySettings"].(map[string]any)
+	if directReality["privateKey"] != directPrivateKey {
+		t.Fatalf("direct inbound should use the direct tunnel's key: %+v", directReality["privateKey"])
+	}
+	if dlReality["fingerprint"] != "chrome" || dlReality["spiderX"] != "/" || dlReality["password"] != directPublicKey {
+		t.Fatalf("downloadSettings reality mismatch: %+v", dlReality)
+	}
+	if dlReality["serverName"] != directCfg["server_name"] || dlReality["shortId"] != directCfg["short_id"] {
+		t.Fatalf("downloadSettings reality SNI/shortId mismatch: %+v", dlReality)
+	}
+	dlXHTTP, _ := dl["xhttpSettings"].(map[string]any)
+	if dlXHTTP["path"] != "/" || dlXHTTP["mode"] != "auto" {
+		t.Fatalf("downloadSettings xhttp mismatch: %+v", dlXHTTP)
+	}
+	eps, _ := directStream["externalProxy"].([]any)
+	if len(eps) != 1 {
+		t.Fatalf("expected one externalProxy entry: %+v", directStream["externalProxy"])
+	}
+	ep := eps[0].(map[string]any)
+	if ep["dest"] != "203.0.113.10" || int(ep["port"].(float64)) != 19444 || ep["forceTls"] != "same" || ep["remark"] != "Iran" {
+		t.Fatalf("externalProxy mismatch: %+v", ep)
 	}
 
 	// 3x-ui unreachable -> apply must fall back to the local Xray process with
@@ -721,11 +772,11 @@ func TestXUISpecHostResolutionAndDefaults(t *testing.T) {
 
 	// Legacy tunnel without Xray keys: defaults are generated automatically and
 	// the panel URL hostname (non-IP) seeds the host.
-	spec, err := xuiSpecForTunnel(base, model.XUISettings{URL: "https://panel.example.com:2053/secret"}, 0, false, "")
+	spec, err := xuiSpecForTunnel(base, model.XUISettings{URL: "https://panel.example.com:2053/secret"}, 0, false, "", "", "")
 	if err != nil {
 		t.Fatalf("spec with defaults: %v", err)
 	}
-	if spec.Remark != "SpeedvpnNew" || spec.Tag != "speedvpn-tun_x" || spec.Email != "svp-tun_x" || spec.Mode != "stream-up" {
+	if spec.Remark != "SpeedvpnNew" || spec.Tag != "speedvpn-tun_x" || spec.Email != "svp-tun_x" || spec.Mode != "auto" {
 		t.Fatalf("unexpected naming: %+v", spec)
 	}
 	if spec.Host != "panel.example.com" {
@@ -736,13 +787,13 @@ func TestXUISpecHostResolutionAndDefaults(t *testing.T) {
 	}
 
 	// Explicit settings.Domain wins over everything.
-	spec, _ = xuiSpecForTunnel(base, model.XUISettings{URL: "https://panel.example.com", Domain: "iran.example.com"}, 0, false, "owned.example.com")
+	spec, _ = xuiSpecForTunnel(base, model.XUISettings{URL: "https://panel.example.com", Domain: "iran.example.com"}, 0, false, "owned.example.com", "", "")
 	if spec.Host != "iran.example.com" {
 		t.Fatalf("explicit domain should win, got %q", spec.Host)
 	}
 
 	// Owned inbound host wins over the panel URL hostname.
-	spec, _ = xuiSpecForTunnel(base, model.XUISettings{URL: "https://panel.example.com"}, 5, true, "owned.example.com")
+	spec, _ = xuiSpecForTunnel(base, model.XUISettings{URL: "https://panel.example.com"}, 5, true, "owned.example.com", "", "")
 	if spec.Host != "owned.example.com" || !spec.PreferredOwned || spec.PreferredID != 5 {
 		t.Fatalf("owned inbound host resolution mismatch: %+v", spec)
 	}
@@ -750,17 +801,34 @@ func TestXUISpecHostResolutionAndDefaults(t *testing.T) {
 	// IP-only panel URLs are skipped; the tunnel SNI is used.
 	withSNI := base
 	withSNI.EngineConfig = map[string]any{"server_name": "cdn.example.net", "flow": "xtls-rprx-vision"}
-	spec, _ = xuiSpecForTunnel(withSNI, model.XUISettings{URL: "http://1.2.3.4:2053"}, 0, false, "")
+	spec, _ = xuiSpecForTunnel(withSNI, model.XUISettings{URL: "http://1.2.3.4:2053"}, 0, false, "", "", "")
 	if spec.Host != "cdn.example.net" {
 		t.Fatalf("expected SNI fallback, got %q", spec.Host)
 	}
 
-	// Direct download: XHTTP, empty flow and normalized path.
+	// Direct download: XHTTP, empty flow and normalized path, plus the foreign
+	// node download leg and the Iran externalProxy endpoint.
 	direct := base
+	direct.PublicPort = 19444
 	direct.EngineConfig = map[string]any{"direct_download": true, "path": "dl"}
-	spec, _ = xuiSpecForTunnel(direct, model.XUISettings{URL: "http://1.2.3.4:2053"}, 0, false, "")
-	if spec.Flow != "" || !spec.XHTTP || spec.Path != "/dl" {
+	spec, _ = xuiSpecForTunnel(direct, model.XUISettings{URL: "http://1.2.3.4:2053"}, 0, false, "", "198.51.100.20", "203.0.113.10")
+	if spec.Flow != "" || !spec.XHTTP || spec.Path != "/dl" || spec.Mode != "auto" {
 		t.Fatalf("unexpected direct download spec: %+v", spec)
+	}
+	if spec.DownloadAddr != "198.51.100.20" || spec.DownloadPort != 10443 {
+		t.Fatalf("unexpected download leg: %+v", spec)
+	}
+	if spec.ExternalProxyDest != "203.0.113.10" || spec.ExternalProxyPort != 19444 || spec.ExternalProxyRemark != "Iran" {
+		t.Fatalf("unexpected external proxy: %+v", spec)
+	}
+
+	// New direct download tunnels default to path "/" so the inbound and the
+	// panel share links use identical XHTTP settings.
+	fresh := base
+	fresh.EngineConfig = map[string]any{"direct_download": true}
+	spec, _ = xuiSpecForTunnel(fresh, model.XUISettings{URL: "http://1.2.3.4:2053"}, 0, false, "", "", "")
+	if spec.Path != "/" || spec.Mode != "auto" {
+		t.Fatalf("expected default XHTTP path / and mode auto, got %+v", spec)
 	}
 }
 
@@ -927,5 +995,307 @@ func TestPanelXUIEnsureWithAlirezaPanel(t *testing.T) {
 	mu.Unlock()
 	if len(remarks) != 2 || remarks[0] != "SpeedvpnNew" || remarks[1] != "SpeedvpnNew2" {
 		t.Fatalf("unexpected created remarks on alireza panel: %v", remarks)
+	}
+}
+
+func TestPanelXUINewTunnelGetsFreshInboundIgnoringSharedInboundID(t *testing.T) {
+	fake, xuiSrv := newFakeXUIPanel(t)
+	// Pre-existing inbound #1: the legacy account-level settings.InboundID
+	// pointed every new tunnel here. New tunnels must never attach to it.
+	fake.nextID = 2
+	fake.inbounds[1] = &model.XUIInbound{
+		ID: 1, Port: 10443, Protocol: "vless", Remark: "SpeedvpnNew", Tag: "inbound-1", Listen: "0.0.0.0", Enable: true,
+		Settings:       `{"clients":[{"id":"99999999-9999-4999-8999-999999999999","email":"old-user","enable":true,"flow":"xtls-rprx-vision"}],"decryption":"none","fallbacks":[]}`,
+		StreamSettings: `{"network":"tcp","security":"reality","realitySettings":{"show":false,"dest":"old.example.com:443","serverNames":["old.example.com"],"privateKey":"old-key","shortIds":["abcd"]}}`,
+		Sniffing:       `{"enabled":true,"destOverride":["http","tls","quic"]}`,
+	}
+	const oldStream = `{"network":"tcp","security":"reality","realitySettings":{"show":false,"dest":"old.example.com:443","serverNames":["old.example.com"],"privateKey":"old-key","shortIds":["abcd"]}}`
+
+	fakeAgent := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		if strings.HasSuffix(r.URL.Path, "/apply") {
+			var req model.ApplyRequest
+			_ = json.NewDecoder(r.Body).Decode(&req)
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"status": map[string]any{
+					"id": req.Tunnel.ID, "engine": req.Tunnel.Engine, "active": true,
+					"status": model.StatusRunning, "message": "agent applied", "target_port": req.Tunnel.TargetPort,
+				},
+			})
+			return
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{"ok": true})
+	}))
+	defer fakeAgent.Close()
+
+	p := newTestPanel(t, true)
+	expectStatus(t, "login", p.login(testAdminUser, testAdminPass, ""), http.StatusOK)
+	resp := p.request(http.MethodPost, "/panel/api/nodes", map[string]any{
+		"name": "Node", "public_ip": "198.51.100.20", "agent_url": fakeAgent.URL,
+	})
+	expectStatus(t, "create node", resp, http.StatusCreated)
+	nodeID := resp.obj(t)["node"].(map[string]any)["id"].(string)
+
+	resp = p.request(http.MethodPut, "/panel/api/xui/settings", map[string]any{
+		"url": xuiSrv.URL, "username": "admin", "password": "s3cret-pass",
+		"enabled": true, "auto_create": true, "inbound_id": 1,
+	})
+	expectStatus(t, "enable xui with legacy inbound_id", resp, http.StatusOK)
+	if got := p.store.Settings().XUI.InboundID; got != 1 {
+		t.Fatalf("legacy inbound_id should stay stored for compatibility, got %d", got)
+	}
+
+	resp = p.request(http.MethodPost, "/panel/api/tunnels", map[string]any{
+		"name": "Xray Auto", "node_id": nodeID, "engine": "xray", "protocol": "tcp",
+		"public_port": 19445, "target_port": 11443, "auto_start": false, "enabled": true,
+	})
+	expectStatus(t, "create xray tunnel", resp, http.StatusCreated)
+	tun := resp.obj(t)["tunnel"].(map[string]any)
+	tunnelID := tun["id"].(string)
+	tunnelUUID := tun["engine_config"].(map[string]any)["uuid"].(string)
+
+	resp = p.request(http.MethodPost, "/panel/api/tunnels/"+tunnelID+"/apply", nil)
+	expectStatus(t, "apply xray tunnel", resp, http.StatusOK)
+	out := resp.obj(t)
+	if apply := out["apply"].(map[string]any); apply["ok"] != true {
+		t.Fatalf("apply failed: %+v", apply)
+	}
+	view := out["tunnel"].(map[string]any)
+	if view["xui_managed"] != true || int(view["xui_inbound_id"].(float64)) != 2 {
+		t.Fatalf("new tunnel should own brand-new inbound #2, not legacy #1: %+v", view)
+	}
+
+	fake.mu.Lock()
+	creates := fake.creates
+	total := len(fake.inbounds)
+	created := *fake.inbounds[2]
+	old := *fake.inbounds[1]
+	fake.mu.Unlock()
+	if creates != 1 || total != 2 {
+		t.Fatalf("expected exactly one new inbound (creates=%d total=%d)", creates, total)
+	}
+	if old.Port != 10443 || old.Remark != "SpeedvpnNew" || old.StreamSettings != oldStream {
+		t.Fatalf("legacy shared inbound must stay untouched: %+v", old)
+	}
+	oldClients := parseSettingsClients(t, old.Settings)
+	if len(oldClients) != 1 || oldClients[0]["email"] != "old-user" {
+		t.Fatalf("legacy inbound clients must stay untouched: %+v", oldClients)
+	}
+	if created.Remark != "SpeedvpnNew2" || created.Port != 11443 {
+		t.Fatalf("fresh inbound mismatch: %+v", created)
+	}
+	newClients := parseSettingsClients(t, created.Settings)
+	if len(newClients) != 1 || newClients[0]["email"] != "svp-"+tunnelID || newClients[0]["id"] != tunnelUUID {
+		t.Fatalf("fresh inbound should contain only the new tunnel client: %+v", newClients)
+	}
+}
+
+func TestPanelXUIBuildDefaultsAndAutoFilledBuild(t *testing.T) {
+	fake, xuiSrv := newFakeXUIPanel(t)
+	p := newTestPanel(t, true)
+	expectStatus(t, "login", p.login(testAdminUser, testAdminPass, ""), http.StatusOK)
+
+	resp := p.request(http.MethodPut, "/panel/api/xui/settings", map[string]any{
+		"url": xuiSrv.URL, "username": "admin", "password": "s3cret-pass",
+		"enabled": true, "auto_create": true, "domain": "iran.example.com",
+	})
+	expectStatus(t, "enable xui", resp, http.StatusOK)
+
+	resp = p.request(http.MethodPost, "/panel/api/nodes", map[string]any{
+		"name": "Node", "public_ip": "198.51.100.20",
+	})
+	expectStatus(t, "create node", resp, http.StatusCreated)
+	nodeID := resp.obj(t)["node"].(map[string]any)["id"].(string)
+
+	resp = p.request(http.MethodPost, "/panel/api/tunnels", map[string]any{
+		"name": "Xray Direct", "node_id": nodeID, "engine": "xray", "protocol": "tcp",
+		"public_port": 19444, "target_port": 18443, "auto_start": false, "enabled": true,
+		"engine_config": map[string]any{"direct_download": true},
+	})
+	expectStatus(t, "create direct tunnel", resp, http.StatusCreated)
+	direct := resp.obj(t)["tunnel"].(map[string]any)
+	directID := direct["id"].(string)
+	directCfg := direct["engine_config"].(map[string]any)
+	directUUID := directCfg["uuid"].(string)
+	directPriv := directCfg["private_key"].(string)
+	directPub := directCfg["public_key"].(string)
+	directSNI := directCfg["server_name"].(string)
+	directShort := directCfg["short_id"].(string)
+
+	// Tunnel-derived defaults expose everything the form needs without the
+	// private key or the client UUID.
+	resp = p.request(http.MethodGet, "/panel/api/xui/build-defaults?tunnel_id="+directID, nil)
+	expectStatus(t, "build defaults from tunnel", resp, http.StatusOK)
+	def := resp.obj(t)
+	if int(def["port"].(float64)) != 18443 || def["remark"] != "SpeedvpnNew" || def["email"] != "svp-"+directID ||
+		def["sni"] != directSNI || def["short_id"] != directShort || def["xhttp"] != true ||
+		def["path"] != "/" || def["mode"] != "auto" || def["public_key"] != directPub ||
+		def["download_addr"] != "198.51.100.20" || int(def["download_port"].(float64)) != 18443 ||
+		def["external_proxy_dest"] != "203.0.113.10" || int(def["external_proxy_port"].(float64)) != 19444 ||
+		def["external_proxy_remark"] != "Iran" || def["tunnel_id"] != directID {
+		t.Fatalf("unexpected tunnel build defaults: %s", resp.text())
+	}
+	rawDef := strings.ToLower(resp.text())
+	if strings.Contains(rawDef, "private_key") || strings.Contains(rawDef, directPriv) || strings.Contains(rawDef, strings.ToLower(directUUID)) {
+		t.Fatalf("build defaults leaked private key or UUID: %s", resp.text())
+	}
+
+	// Build with only the tunnel ID: every key, client, download and external
+	// proxy field must be filled server-side.
+	resp = p.request(http.MethodPost, "/panel/api/xui/inbounds", map[string]any{
+		"build": map[string]any{"tunnel_id": directID},
+	})
+	expectStatus(t, "auto build from tunnel", resp, http.StatusCreated)
+	if int(resp.obj(t)["id"].(float64)) != 1 {
+		t.Fatalf("unexpected built inbound id: %s", resp.text())
+	}
+	fake.mu.Lock()
+	built := *fake.inbounds[1]
+	fake.mu.Unlock()
+	if built.Remark != "SpeedvpnNew" || built.Port != 18443 {
+		t.Fatalf("built inbound mismatch: %+v", built)
+	}
+	builtClients := parseSettingsClients(t, built.Settings)
+	if len(builtClients) != 1 || builtClients[0]["id"] != directUUID || builtClients[0]["email"] != "svp-"+directID || builtClients[0]["flow"] != "" {
+		t.Fatalf("built client should come from the tunnel: %+v", builtClients)
+	}
+	var builtStream map[string]any
+	if err := json.Unmarshal([]byte(built.StreamSettings), &builtStream); err != nil {
+		t.Fatalf("parse built stream: %v", err)
+	}
+	builtReality := builtStream["realitySettings"].(map[string]any)
+	if builtReality["privateKey"] != directPriv || builtReality["target"] != directSNI+":443" || builtReality["dest"] != directSNI+":443" {
+		t.Fatalf("built reality mismatch: %+v", builtReality)
+	}
+	if rset, _ := builtReality["settings"].(map[string]any); rset["publicKey"] != directPub || rset["fingerprint"] != "chrome" || rset["spiderX"] != "/" {
+		t.Fatalf("built reality client settings mismatch: %+v", builtReality["settings"])
+	}
+	builtXHTTP := builtStream["xhttpSettings"].(map[string]any)
+	if builtXHTTP["path"] != "/" || builtXHTTP["mode"] != "auto" {
+		t.Fatalf("built xhttp mismatch: %+v", builtXHTTP)
+	}
+	builtDL, _ := builtXHTTP["downloadSettings"].(map[string]any)
+	if builtDL["address"] != "198.51.100.20" || int(builtDL["port"].(float64)) != 18443 || builtDL["network"] != "xhttp" || builtDL["security"] != "reality" {
+		t.Fatalf("built downloadSettings mismatch: %+v", builtDL)
+	}
+	builtDLReality := builtDL["realitySettings"].(map[string]any)
+	if builtDLReality["password"] != directPub || builtDLReality["serverName"] != directSNI || builtDLReality["shortId"] != directShort || builtDLReality["fingerprint"] != "chrome" || builtDLReality["spiderX"] != "/" {
+		t.Fatalf("built downloadSettings reality mismatch: %+v", builtDLReality)
+	}
+	builtEPS, _ := builtStream["externalProxy"].([]any)
+	if len(builtEPS) != 1 {
+		t.Fatalf("built externalProxy missing: %+v", builtStream["externalProxy"])
+	}
+	builtEP := builtEPS[0].(map[string]any)
+	if builtEP["dest"] != "203.0.113.10" || int(builtEP["port"].(float64)) != 19444 || builtEP["forceTls"] != "same" || builtEP["remark"] != "Iran" {
+		t.Fatalf("built externalProxy mismatch: %+v", builtEP)
+	}
+	if sock, _ := builtStream["sockopt"].(map[string]any); sock["tcpcongestion"] != "bbr" {
+		t.Fatalf("built sockopt mismatch: %+v", builtStream["sockopt"])
+	}
+
+	// Without a tunnel, defaults are still generated automatically.
+	resp = p.request(http.MethodGet, "/panel/api/xui/build-defaults", nil)
+	expectStatus(t, "generic build defaults", resp, http.StatusOK)
+	gen := resp.obj(t)
+	if int(gen["port"].(float64)) != 10443 || gen["remark"] != "SpeedvpnNew2" || gen["sni"] != "www.cloudflare.com" ||
+		gen["dest"] != "www.cloudflare.com:443" || gen["xhttp"] != true || gen["path"] != "/" || gen["mode"] != "auto" {
+		t.Fatalf("unexpected generic defaults: %s", resp.text())
+	}
+	if sid, _ := gen["short_id"].(string); len(sid) != 8 {
+		t.Fatalf("expected generated 8-char short_id, got %q", sid)
+	}
+	if email, _ := gen["email"].(string); !strings.HasPrefix(email, "svp-") {
+		t.Fatalf("expected generated svp- email, got %q", email)
+	}
+	if tag, _ := gen["tag"].(string); tag == "" {
+		t.Fatalf("expected generated tag")
+	}
+	if gen["external_proxy_dest"] != "203.0.113.10" || int(gen["external_proxy_port"].(float64)) != 10443 || gen["external_proxy_remark"] != "Iran" {
+		t.Fatalf("generic defaults should fill the Iran external proxy: %s", resp.text())
+	}
+	if strings.Contains(strings.ToLower(resp.text()), "private_key") {
+		t.Fatalf("generic defaults must not include a private key: %s", resp.text())
+	}
+
+	// Manual build with only a port and XHTTP flag: SNI, dest, keys, short ID,
+	// email, path, mode, tag and external proxy are all generated server-side.
+	resp = p.request(http.MethodPost, "/panel/api/xui/inbounds", map[string]any{
+		"build": map[string]any{"port": 20443, "xhttp": true},
+	})
+	expectStatus(t, "auto-filled XHTTP build", resp, http.StatusCreated)
+	fake.mu.Lock()
+	manual := *fake.inbounds[2]
+	fake.mu.Unlock()
+	if manual.Remark != "SpeedvpnNew2" || manual.Port != 20443 {
+		t.Fatalf("manual built inbound mismatch: %+v", manual)
+	}
+	manualClients := parseSettingsClients(t, manual.Settings)
+	if len(manualClients) != 1 || manualClients[0]["flow"] != "" || !strings.HasPrefix(manualClients[0]["email"].(string), "svp-") {
+		t.Fatalf("manual built client mismatch: %+v", manualClients)
+	}
+	if id, _ := manualClients[0]["id"].(string); len(id) < 30 {
+		t.Fatalf("manual build should generate a client UUID, got %q", id)
+	}
+	var manualStream map[string]any
+	if err := json.Unmarshal([]byte(manual.StreamSettings), &manualStream); err != nil {
+		t.Fatalf("parse manual stream: %v", err)
+	}
+	manualReality := manualStream["realitySettings"].(map[string]any)
+	if manualReality["target"] != "www.cloudflare.com:443" || manualReality["dest"] != "www.cloudflare.com:443" {
+		t.Fatalf("manual reality target mismatch: %+v", manualReality)
+	}
+	priv, _ := manualReality["privateKey"].(string)
+	pub, _ := manualReality["settings"].(map[string]any)["publicKey"].(string)
+	if len(priv) < 40 || pub == "" {
+		t.Fatalf("manual build should generate a full X25519 key pair: %+v", manualReality)
+	}
+	if derived, err := xui.PublicKeyFromPrivate(priv); err != nil || derived != pub {
+		t.Fatalf("manual public key does not match generated private key (err=%v)", err)
+	}
+	if sids, _ := manualReality["shortIds"].([]any); len(sids) != 1 || len(sids[0].(string)) != 8 {
+		t.Fatalf("manual build should generate shortId: %+v", manualReality["shortIds"])
+	}
+	manualXHTTP := manualStream["xhttpSettings"].(map[string]any)
+	if manualXHTTP["path"] != "/" || manualXHTTP["mode"] != "auto" {
+		t.Fatalf("manual XHTTP defaults mismatch: %+v", manualXHTTP)
+	}
+	if _, hasDL := manualXHTTP["downloadSettings"]; hasDL {
+		t.Fatalf("loopback panel URL must not become a download address: %+v", manualXHTTP["downloadSettings"])
+	}
+	manualEPS, _ := manualStream["externalProxy"].([]any)
+	if len(manualEPS) != 1 {
+		t.Fatalf("manual XHTTP build should auto-fill externalProxy: %+v", manualStream["externalProxy"])
+	}
+	manualEP := manualEPS[0].(map[string]any)
+	if manualEP["dest"] != "203.0.113.10" || int(manualEP["port"].(float64)) != 20443 || manualEP["remark"] != "Iran" {
+		t.Fatalf("manual externalProxy mismatch: %+v", manualEP)
+	}
+	if sock, _ := manualStream["sockopt"].(map[string]any); sock["tcpcongestion"] != "bbr" {
+		t.Fatalf("manual sockopt mismatch: %+v", manualStream["sockopt"])
+	}
+
+	// Building without XHTTP keeps TCP REALITY + Vision with generated keys.
+	resp = p.request(http.MethodPost, "/panel/api/xui/inbounds", map[string]any{
+		"build": map[string]any{"port": 20444},
+	})
+	expectStatus(t, "auto-filled TCP build", resp, http.StatusCreated)
+	fake.mu.Lock()
+	tcpInb := *fake.inbounds[3]
+	fake.mu.Unlock()
+	tcpClients := parseSettingsClients(t, tcpInb.Settings)
+	if len(tcpClients) != 1 || tcpClients[0]["flow"] != "xtls-rprx-vision" {
+		t.Fatalf("TCP build should default to vision flow: %+v", tcpClients)
+	}
+	var tcpStream map[string]any
+	_ = json.Unmarshal([]byte(tcpInb.StreamSettings), &tcpStream)
+	if tcpStream["network"] != "tcp" || tcpStream["security"] != "reality" {
+		t.Fatalf("TCP build stream mismatch: %+v", tcpStream)
+	}
+	if _, hasEP := tcpStream["externalProxy"]; hasEP {
+		t.Fatalf("TCP build must not carry externalProxy: %+v", tcpStream["externalProxy"])
+	}
+	if tcpReality, _ := tcpStream["realitySettings"].(map[string]any); tcpReality["privateKey"] == "" || tcpReality["target"] != "www.cloudflare.com:443" {
+		t.Fatalf("TCP build reality defaults mismatch: %+v", tcpStream["realitySettings"])
 	}
 }

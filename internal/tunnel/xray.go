@@ -335,7 +335,7 @@ func buildXrayServerConfig(t model.Tunnel, nodeGreIP string) ([]byte, error) {
 		stream["network"] = "xhttp"
 		stream["xhttpSettings"] = map[string]any{
 			"path": xrayXHTTPPath(t),
-			"mode": xrayXHTTPMode,
+			"mode": XrayXHTTPMode,
 		}
 	} else {
 		if flow != "" {

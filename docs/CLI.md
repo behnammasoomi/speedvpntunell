@@ -200,7 +200,7 @@ sudo speedvpntunell show-panel-url --data-dir /etc/speedvpntunell
 - `engine`: یکی از `gre-frp`، `backhaul`، `xray`، `gre-link`.
 - `control_port: 0` یا خالی ⇒ تخصیص خودکار از `7100` (برای `gre-frp`/`backhaul`).
 - `gre_local_ip`/`gre_remote_ip` خالی ⇒ تخصیص خودکار `/30` از `10.210.x.y`.
-- `engine_config` برای Xray: `{server_name?, flow?, direct_download?, path?}` (مقدار `flow: "none"` یعنی بدون flow؛ در حالت `direct_download: true` ترنسپورت XHTTP + REALITY می‌شود و `flow` در کانفیگ/لینک نوشته نمی‌شود؛ `path` اختیاری است و در صورت خالی بودن خودکار ساخته می‌شود)؛ برای Backhaul: `{transport?}`. سایر کلیدها نادیده گرفته می‌شوند و کلیدهای حساس Xray فقط توسط سرور تولید/حفظ می‌شوند.
+- `engine_config` برای Xray: `{server_name?, flow?, direct_download?, path?}` (مقدار `flow: "none"` یعنی بدون flow؛ در حالت `direct_download: true` ترنسپورت XHTTP + REALITY با حالت `auto` می‌شود و `flow` در کانفیگ/لینک نوشته نمی‌شود؛ `path` اختیاری است و در صورت خالی بودن `/` است و تونل‌های قبلی مسیر ذخیره‌شدهٔ خود را نگه می‌دارند)؛ برای Backhaul: `{transport?}`. سایر کلیدها نادیده گرفته می‌شوند و کلیدهای حساس Xray فقط توسط سرور تولید/حفظ می‌شوند.
 
 ### پاسخ `apply`
 

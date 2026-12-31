@@ -3,8 +3,11 @@ package xui
 import (
 	"bytes"
 	"context"
+	"crypto/ecdh"
 	"crypto/rand"
 	"crypto/tls"
+	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -36,6 +39,32 @@ const (
 
 // DefaultInboundRemark is the base name used for automatically created inbounds.
 const DefaultInboundRemark = "SpeedvpnNew"
+
+const (
+	// DefaultXHTTPMode is the XHTTP mode used for generated inbounds. "auto"
+	// works with downloadSettings (stream-one is rejected by 3x-ui).
+	DefaultXHTTPMode = "auto"
+	// DefaultXHTTPPath is the XHTTP path used when no path is supplied.
+	DefaultXHTTPPath = "/"
+)
+
+// PublicKeyFromPrivate derives the Xray REALITY public key (raw base64url,
+// unpadded) from a private key produced by `xray x25519`.
+func PublicKeyFromPrivate(privateKey string) (string, error) {
+	raw, err := base64.RawURLEncoding.DecodeString(strings.TrimSpace(privateKey))
+	if err != nil {
+		// Accept padded / standard base64 input as some tools emit it.
+		raw, err = base64.URLEncoding.DecodeString(strings.TrimSpace(privateKey))
+	}
+	if err != nil || len(raw) != 32 {
+		return "", errors.New("invalid x25519 private key")
+	}
+	key, err := ecdh.X25519().NewPrivateKey(raw)
+	if err != nil {
+		return "", err
+	}
+	return base64.RawURLEncoding.EncodeToString(key.PublicKey().Bytes()), nil
+}
 
 // Client is an x-ui / 3x-ui panel API client. It auto-detects which panel
 // family it is talking to and speaks either the /panel/api (3x-ui, including
@@ -1137,6 +1166,17 @@ type InboundSpec struct {
 	PublicKey      string
 	ShortID        string
 	SpiderX        string
+	// DownloadAddr/DownloadPort describe the direct download leg embedded in
+	// the inbound's xhttpSettings.downloadSettings (foreign server public IP
+	// and its XHTTP port). Empty DownloadAddr omits downloadSettings.
+	DownloadAddr string
+	DownloadPort int
+	// ExternalProxyDest/ExternalProxyPort/ExternalProxyRemark advertise the
+	// Iran relay endpoint in streamSettings.externalProxy so panels/clients
+	// can route the upload leg through the Iran hub.
+	ExternalProxyDest   string
+	ExternalProxyPort   int
+	ExternalProxyRemark string
 }
 
 // EnsureResult reports what EnsureInbound found or created.
@@ -1182,8 +1222,17 @@ func buildVLESSInbound(spec InboundSpec, clients []map[string]interface{}) (*mod
 	if spec.Port < 1 || spec.Port > 65535 {
 		return nil, errors.New("invalid inbound port")
 	}
-	if spec.SNI == "" || spec.PrivateKey == "" || spec.ShortID == "" {
+	sni := strings.ToLower(strings.TrimSpace(spec.SNI))
+	privateKey := strings.TrimSpace(spec.PrivateKey)
+	shortID := strings.ToLower(strings.TrimSpace(spec.ShortID))
+	if sni == "" || privateKey == "" || shortID == "" {
 		return nil, errors.New("reality settings are incomplete")
+	}
+	if len(shortID) > 16 || len(shortID)%2 != 0 {
+		return nil, errors.New("invalid short_id (hex with even length, max 16 characters)")
+	}
+	if _, err := hex.DecodeString(shortID); err != nil {
+		return nil, errors.New("invalid short_id (hex with even length, max 16 characters)")
 	}
 	proto := strings.ToLower(strings.TrimSpace(spec.Protocol))
 	if proto == "" {
@@ -1202,51 +1251,135 @@ func buildVLESSInbound(spec InboundSpec, clients []map[string]interface{}) (*mod
 	})
 	dest := strings.TrimSpace(spec.Dest)
 	if dest == "" {
-		dest = spec.SNI + ":443"
+		dest = sni + ":443"
 	} else if !strings.Contains(dest, ":") {
 		dest += ":443"
+	}
+	pubKey := strings.TrimSpace(spec.PublicKey)
+	if pubKey == "" {
+		if derived, err := PublicKeyFromPrivate(privateKey); err == nil {
+			pubKey = derived
+		}
+	}
+	spiderX := strings.TrimSpace(spec.SpiderX)
+	if spiderX == "" {
+		spiderX = "/"
 	}
 	reality := map[string]interface{}{
 		"show":        false,
 		"xver":        0,
+		"target":      dest,
 		"dest":        dest,
-		"serverNames": []string{spec.SNI},
-		"privateKey":  spec.PrivateKey,
-		"shortIds":    []string{spec.ShortID},
+		"serverNames": []string{sni},
+		"privateKey":  privateKey,
+		"shortIds":    []string{shortID},
+		// "settings" is the client half 3x-ui stores on the inbound; its link
+		// builder reads publicKey/fingerprint/spiderX from here. Xray ignores it.
+		"settings": map[string]interface{}{
+			"publicKey":     pubKey,
+			"fingerprint":   "chrome",
+			"spiderX":       spiderX,
+			"mldsa65Verify": "",
+		},
 	}
 	stream := map[string]interface{}{
 		"security":        "reality",
 		"realitySettings": reality,
+		"sockopt": map[string]interface{}{
+			"tcpcongestion": "bbr",
+		},
 	}
 	if spec.XHTTP {
 		path := strings.TrimSpace(spec.Path)
 		if path == "" {
-			path = "/xhttp"
+			path = DefaultXHTTPPath
 		}
 		if !strings.HasPrefix(path, "/") {
 			path = "/" + path
 		}
-		mode := strings.TrimSpace(spec.Mode)
+		mode := strings.ToLower(strings.TrimSpace(spec.Mode))
 		if mode == "" {
-			mode = "auto"
+			mode = DefaultXHTTPMode
+		}
+		switch mode {
+		case "auto", "packet-up", "stream-up", "stream-one":
+		default:
+			return nil, fmt.Errorf("unsupported XHTTP mode %q", mode)
 		}
 		host := strings.TrimSpace(spec.Host)
 		if host == "" {
-			host = spec.SNI
+			host = sni
 		}
 		stream["network"] = "xhttp"
-		// Keep the inbound xhttpSettings to the fields Xray's server side and
-		// both panels accept; client-side knobs belong in share-link extras.
-		stream["xhttpSettings"] = map[string]interface{}{
-			"host": host,
-			"path": path,
-			"mode": mode,
+		// Flat xhttpSettings mirror the 3x-ui v3 inbound form defaults: the
+		// panel stores client-side knobs here and strips what the server core
+		// must not receive. All values match the panel's own share links.
+		xhttp := map[string]interface{}{
+			"host":                 host,
+			"path":                 path,
+			"mode":                 mode,
+			"headers":              map[string]interface{}{},
+			"xPaddingBytes":        "",
+			"xPaddingObfsMode":     false,
+			"uplinkHTTPMethod":     "",
+			"sessionIDPlacement":   "",
+			"seqPlacement":         "",
+			"noSSEHeader":          false,
+			"serverMaxHeaderBytes": 0,
+			"noGRPCHeader":         false,
+			"scMinPostsIntervalMs": "",
 		}
+		// Direct download leg: the client uploads through the Iran relay and
+		// downloads straight from the foreign node's public endpoint.
+		if addr := strings.TrimSpace(spec.DownloadAddr); addr != "" && mode != "stream-one" && pubKey != "" {
+			dport := spec.DownloadPort
+			if dport < 1 || dport > 65535 {
+				dport = spec.Port
+			}
+			xhttp["downloadSettings"] = map[string]interface{}{
+				"address":  addr,
+				"port":     dport,
+				"network":  "xhttp",
+				"security": "reality",
+				"realitySettings": map[string]interface{}{
+					"serverName":  sni,
+					"fingerprint": "chrome",
+					"password":    pubKey,
+					"shortId":     shortID,
+					"spiderX":     spiderX,
+				},
+				"xhttpSettings": map[string]interface{}{
+					"path": path,
+					"mode": mode,
+				},
+			}
+		}
+		stream["xhttpSettings"] = xhttp
 	} else {
 		stream["network"] = "tcp"
 		stream["tcpSettings"] = map[string]interface{}{
 			"header":              map[string]interface{}{"type": "none"},
 			"acceptProxyProtocol": false,
+		}
+	}
+	// Iran relay endpoint for the upload leg (3x-ui stores this as a host and
+	// strips it before generating the Xray config; Xray accepts it too).
+	if epDest := strings.TrimSpace(spec.ExternalProxyDest); epDest != "" {
+		epPort := spec.ExternalProxyPort
+		if epPort < 1 || epPort > 65535 {
+			epPort = spec.Port
+		}
+		remark := strings.TrimSpace(spec.ExternalProxyRemark)
+		if remark == "" {
+			remark = "Iran"
+		}
+		stream["externalProxy"] = []interface{}{
+			map[string]interface{}{
+				"forceTls": "same",
+				"dest":     epDest,
+				"port":     epPort,
+				"remark":   remark,
+			},
 		}
 	}
 	streamJSON, _ := json.Marshal(stream)
@@ -1364,11 +1497,13 @@ func isInboundNameConflict(err error) bool {
 		strings.Contains(msg, "tag") || strings.Contains(msg, "unique constraint")
 }
 
-// EnsureInbound locates the inbound belonging to a tunnel (by explicit ID, tag
-// or remark) or creates it automatically in the panel, then makes sure the
-// tunnel's client exists inside it with the matching UUID/flow. New inbounds
-// use the base remark (SpeedvpnNew); when that name is already taken by
-// another inbound a numbered name (SpeedvpnNew2, SpeedvpnNew3, ...) is chosen.
+// EnsureInbound locates the inbound belonging to a tunnel (by its persisted
+// explicit ID, its tunnel tag, or its own client email/UUID inside an inbound)
+// or creates a brand-new one, then makes sure the tunnel's client exists
+// inside it with the matching UUID/flow. A shared/foreign inbound that only
+// happens to have the same remark is never reused. New inbounds use the base
+// remark (SpeedvpnNew); when that name is already taken by another inbound a
+// numbered name (SpeedvpnNew2, SpeedvpnNew3, ...) is chosen.
 func (c *Client) EnsureInbound(ctx context.Context, spec InboundSpec) (*EnsureResult, error) {
 	if spec.Port < 1 || spec.Port > 65535 {
 		return nil, errors.New("invalid inbound port")

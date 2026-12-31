@@ -95,12 +95,12 @@
   | `dest` | `<server_name>:443` | مقصد Reality؛ با تغییر `server_name` به‌روز می‌شود |
   | `flow` | `xtls-rprx-vision` | Flow؛ مقدار `none` یا خالی آن را غیرفعال می‌کند (در حالت دانلود مستقیم نادیده گرفته می‌شود) |
   | `direct_download` | `false` | فعال‌سازی XHTTP + REALITY و دانلود مستقیم از IP عمومی سرور خارج |
-  | `path` | `/` + ۱۲ هگز تصادفی | مسیر XHTTP در حالت دانلود مستقیم (در صورت نبود مقدار، خودکار ساخته می‌شود) |
+  | `path` | `/` | مسیر XHTTP در حالت دانلود مستقیم (در صورت نبود مقدار، `/`؛ تونل‌های قبلی مسیر ذخیره‌شدهٔ خود را نگه می‌دارند) |
 
   در فرم ویرایش فقط `server_name`، `flow`، `direct_download` و `path` از ورودی پذیرفته می‌شوند؛ کلیدها و UUID همیشه توسط سرور ساخته/حفظ می‌شوند.
 - **سمت خارج (Node):** `xray run -config configs/<id>/xray.json`
   - حالت عادی: Inbound `vless` روی `listen=<node GRE IP>`، `port=<target_port>`، `network=tcp`، `security=reality` با `dest`، `serverNames`، `privateKey`، `shortIds` و کلاینت با `id` و در صورت وجود `flow`؛ `decryption=none`؛ outbound `freedom`.
-  - حالت دانلود مستقیم: Inbound `vless` روی `listen=0.0.0.0`، `port=<target_port>`، `network=xhttp` با `xhttpSettings: {path, mode: "stream-up"}` و `security=reality`؛ کلاینت بدون `flow`؛ `downloadSettings` فقط در لینک کلاینت است و در کانفیگ سرور نوشته نمی‌شود.
+  - حالت دانلود مستقیم: Inbound `vless` روی `listen=0.0.0.0`، `port=<target_port>`، `network=xhttp` با `xhttpSettings: {path, mode: "auto"}` و `security=reality`؛ کلاینت بدون `flow`؛ `downloadSettings` فقط در لینک کلاینت است و در کانفیگ سرور نوشته نمی‌شود. در حالت خودکار x-ui / 3x-ui همین اینباند با همان `path`/`mode: "auto"`، `downloadSettings` (IP عمومی نود خارج و `target_port`)، `sockopt: {"tcpcongestion": "bbr"}` و `externalProxy` (IP عمومی ایران و `public_port`) در پنل ساخته می‌شود.
 - **سمت ایران (Hub):** رلهٔ TCP داخلی پنل روی `0.0.0.0:<public_port>` → `node GRE IP:<target_port>` (فرایند جداگانه‌ای اجرا نمی‌شود؛ رله داخل خود پنل است). در حالت دانلود مستقیم این رله فقط مسیر آپلود/کنترل است.
 - **لینک کلاینت (حالت عادی):** در پاسخ API فیلد `client_link` و در UI دکمهٔ کپی لینک نمایش داده می‌شود:
   ```text
@@ -108,7 +108,7 @@
   ```
   (در صورت غیرفعال بودن flow پارامتر `flow` حذف می‌شود.) اگر `public_ip` در تنظیمات پنل ست شده باشد، IP هاب در لینک استفاده می‌شود؛ وگرنه IP ثبت‌شده روی تونل.
 - **لینک‌های کلاینت (دانلود مستقیم):** دو لینک ساخته می‌شود:
-  - `direct_link` / `client_link` — لینک اصلی: `vless://<uuid>@<hub>:<public_port>?...&type=xhttp&path=<path>&mode=stream-up&extra=<JSON>` که در `extra` یک `downloadSettings` با `address=<node public ip>`، `port=<target_port>`، `network=xhttp`، `security=reality` و `realitySettings` (`serverName`، `password=<public_key>`، `shortId`، `fingerprint`، `spiderX`) و `xhttpSettings` (`path`، `mode`) دارد. `address`/`port` دانلود مستقیم از IP عمومی و پورت Xray سرور خارج می‌آید.
+  - `direct_link` / `client_link` — لینک اصلی: `vless://<uuid>@<hub>:<public_port>?...&type=xhttp&path=<path>&mode=auto&extra=<JSON>` که در `extra` یک `downloadSettings` با `address=<node public ip>`، `port=<target_port>`، `network=xhttp`، `security=reality` و `realitySettings` (`serverName`، `password=<public_key>`، `shortId`، `fingerprint`، `spiderX`) و `xhttpSettings` (`path`، `mode`) دارد. `address`/`port` دانلود مستقیم از IP عمومی و پورت Xray سرور خارج می‌آید.
   - `spare_link` — لینک یدک: همان XHTTP + REALITY بدون `downloadSettings`، که هر دو مسیر را از ایران می‌برد (برای شبکه‌هایی که IP خارج را می‌بندند).
   - Flow در هیچ‌کدام نوشته نمی‌شود. اگر IP عمومی سرور خارج خالی/نامعتبر باشد، `direct_link` ساخته نمی‌شود و فقط `spare_link` برمی‌گردد.
 - **فایروال:** در حالت دانلود مستقیم، پورت مؤثر `target_port` روی سرور خارج باید از اینترنت باز باشد. عامل در زمان اعمال، در صورت وجود `ufw` یا `firewalld` فعال، آن را خودکار باز می‌کند؛ فایروال ابری (Hetzner/Oracle/AWS و ...) باید دستی باز شود. پنل پس از اعمال، دسترسی‌پذیری این پورت را بررسی و در صورت بسته بودن هشدار می‌دهد. اگر پورت به‌خاطر اشغال بودن تغییر کرده باشد، پنل در پیام وضعیت و هشدارها پورت قبلی و جدید را اعلام می‌کند.

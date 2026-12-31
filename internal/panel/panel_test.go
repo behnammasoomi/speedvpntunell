@@ -831,7 +831,7 @@ func TestPanelFullFlow(t *testing.T) {
 	}
 	dq := du.Query()
 	if du.Host != "203.0.113.10:9444" || dq.Get("type") != "xhttp" || dq.Get("path") != "/custom/xhttp" ||
-		dq.Get("mode") != "stream-up" || dq.Get("flow") != "" {
+		dq.Get("mode") != "auto" || dq.Get("flow") != "" {
 		t.Fatalf("unexpected direct link: %s", directLink)
 	}
 	var directExtra map[string]any

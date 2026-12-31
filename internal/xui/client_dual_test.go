@@ -891,7 +891,17 @@ func TestBuildVLESSInboundXHTTPMinimalSettings(t *testing.T) {
 	if xs["path"] != "/xhttp" || xs["mode"] != "auto" || xs["host"] != "Iran.Example.com" {
 		t.Fatalf("unexpected xhttpSettings: %v", xs)
 	}
-	if len(xs) != 3 {
-		t.Fatalf("xhttpSettings should stay minimal, got %v", xs)
+	// The flat client-side knobs mirror 3x-ui v3 defaults so both panels accept
+	// the inbound, while downloadSettings stays absent without a download leg.
+	for _, key := range []string{"headers", "xPaddingBytes", "xPaddingObfsMode", "uplinkHTTPMethod", "sessionIDPlacement", "seqPlacement", "noSSEHeader", "serverMaxHeaderBytes", "noGRPCHeader", "scMinPostsIntervalMs"} {
+		if _, ok := xs[key]; !ok {
+			t.Fatalf("xhttpSettings missing %q: %v", key, xs)
+		}
+	}
+	if _, ok := xs["downloadSettings"]; ok {
+		t.Fatalf("downloadSettings should be omitted without DownloadAddr: %v", xs)
+	}
+	if sock, _ := stream["sockopt"].(map[string]any); sock["tcpcongestion"] != "bbr" {
+		t.Fatalf("expected sockopt tcpcongestion bbr, got %v", stream["sockopt"])
 	}
 }

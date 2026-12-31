@@ -19,8 +19,13 @@ import (
 )
 
 const (
-	xrayXHTTPMode        = "stream-up"
-	xrayDefaultXHTTPPath = "/xhttp"
+	// XrayXHTTPMode is the XHTTP mode used by both the tunnel share links and
+	// the auto-created x-ui / 3x-ui inbound. "auto" is compatible with
+	// downloadSettings (stream-one is not).
+	XrayXHTTPMode = "auto"
+	// xrayDefaultXHTTPPath is the default XHTTP path for new direct-download
+	// tunnels; existing tunnels keep their stored path.
+	xrayDefaultXHTTPPath = "/"
 )
 
 var safePathRe = regexp.MustCompile(`^[A-Za-z0-9_-]{1,80}$`)
@@ -184,7 +189,7 @@ func EnsureEngineDefaults(t *model.Tunnel) {
 		if DirectDownload(*t) {
 			p := strings.TrimSpace(str(t.EngineConfig["path"]))
 			if p == "" {
-				p = "/" + randutil.Hex(6)
+				p = xrayDefaultXHTTPPath
 			} else if !strings.HasPrefix(p, "/") {
 				p = "/" + p
 			}
@@ -236,8 +241,8 @@ func xrayShareLink(t model.Tunnel, host string, port int, includeDownload bool, 
 		path := xrayXHTTPPath(t)
 		q.Set("type", "xhttp")
 		q.Set("path", path)
-		q.Set("mode", xrayXHTTPMode)
-		extra := map[string]any{"mode": xrayXHTTPMode}
+		q.Set("mode", XrayXHTTPMode)
+		extra := map[string]any{"mode": XrayXHTTPMode}
 		if includeDownload {
 			addr := strings.TrimSpace(nodePublicIP)
 			if addr == "" {
@@ -261,7 +266,7 @@ func xrayShareLink(t model.Tunnel, host string, port int, includeDownload bool, 
 				},
 				"xhttpSettings": map[string]any{
 					"path": path,
-					"mode": xrayXHTTPMode,
+					"mode": XrayXHTTPMode,
 				},
 			}
 		}
