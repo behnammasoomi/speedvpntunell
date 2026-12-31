@@ -208,7 +208,9 @@ func (a *Agent) applyTunnel(ctx context.Context, t model.Tunnel, nodePublicIP st
 // with a free fallback port. The node's own previous Xray process is stopped
 // before re-checking so a normal restart is not mistaken for a conflict.
 func (a *Agent) resolveDirectPort(ctx context.Context, t model.Tunnel) int {
-	if !tunnel.DirectDownload(t) {
+	// A 3x-ui managed inbound is supposed to own <target_port>; it must not be
+	// mistaken for a conflicting service and moved to another port.
+	if !tunnel.DirectDownload(t) || tunnel.XUIManaged(t) {
 		return t.TargetPort
 	}
 	excluded := a.excludedNodePorts(t.ID)

@@ -424,6 +424,7 @@ func (s *Server) handleSettingsGet(w http.ResponseWriter, r *http.Request) {
 			"webhook_url":     st.WebhookURL,
 			"totp_enabled":    st.TOTPEnabled,
 			"dry_run":         s.dryRun,
+			"xui":             redactXUISettings(st.XUI),
 			"initialized_at":  st.InitializedAt,
 			"updated_at":      st.UpdatedAt,
 		},

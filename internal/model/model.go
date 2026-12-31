@@ -26,34 +26,35 @@ const (
 
 // Settings holds panel-wide configuration and secrets.
 type Settings struct {
-	Version        int       `json:"version"`
-	PanelPort      int       `json:"panel_port"`
-	PanelPath      string    `json:"panel_path"`
-	AdminUser      string    `json:"admin_user"`
-	AdminHash      string    `json:"admin_hash"`
-	SessionSecret  string    `json:"session_secret"`
-	TOTPSecret     string    `json:"totp_secret,omitempty"`
-	TOTPEnabled    bool      `json:"totp_enabled"`
-	Role           string    `json:"role"`
-	NodeID         string    `json:"node_id"`
-	NodeName       string    `json:"node_name"`
-	ListenAddr     string    `json:"listen_addr"`
-	AgentPort      int       `json:"agent_port"`
-	AgentListen    string    `json:"agent_listen"`
-	AgentToken     string    `json:"agent_token"`
-	PublicIP       string    `json:"public_ip"`
-	HubAgentURL    string    `json:"hub_agent_url,omitempty"`
-	HubGreIP       string    `json:"hub_gre_ip,omitempty"`
-	DryRun         bool      `json:"dry_run"`
-	FRPSBinary     string    `json:"frps_binary,omitempty"`
-	FRPCBinary     string    `json:"frpc_binary,omitempty"`
-	XrayBinary     string    `json:"xray_binary,omitempty"`
-	BackhaulBinary string    `json:"backhaul_binary,omitempty"`
-	TelegramToken  string    `json:"telegram_token,omitempty"`
-	TelegramChat   string    `json:"telegram_chat_id,omitempty"`
-	WebhookURL     string    `json:"webhook_url,omitempty"`
-	InitializedAt  time.Time `json:"initialized_at"`
-	UpdatedAt      time.Time `json:"updated_at"`
+	Version        int         `json:"version"`
+	PanelPort      int         `json:"panel_port"`
+	PanelPath      string      `json:"panel_path"`
+	AdminUser      string      `json:"admin_user"`
+	AdminHash      string      `json:"admin_hash"`
+	SessionSecret  string      `json:"session_secret"`
+	TOTPSecret     string      `json:"totp_secret,omitempty"`
+	TOTPEnabled    bool        `json:"totp_enabled"`
+	Role           string      `json:"role"`
+	NodeID         string      `json:"node_id"`
+	NodeName       string      `json:"node_name"`
+	ListenAddr     string      `json:"listen_addr"`
+	AgentPort      int         `json:"agent_port"`
+	AgentListen    string      `json:"agent_listen"`
+	AgentToken     string      `json:"agent_token"`
+	PublicIP       string      `json:"public_ip"`
+	HubAgentURL    string      `json:"hub_agent_url,omitempty"`
+	HubGreIP       string      `json:"hub_gre_ip,omitempty"`
+	DryRun         bool        `json:"dry_run"`
+	FRPSBinary     string      `json:"frps_binary,omitempty"`
+	FRPCBinary     string      `json:"frpc_binary,omitempty"`
+	XrayBinary     string      `json:"xray_binary,omitempty"`
+	BackhaulBinary string      `json:"backhaul_binary,omitempty"`
+	TelegramToken  string      `json:"telegram_token,omitempty"`
+	TelegramChat   string      `json:"telegram_chat_id,omitempty"`
+	WebhookURL     string      `json:"webhook_url,omitempty"`
+	XUI            XUISettings `json:"xui,omitempty"`
+	InitializedAt  time.Time   `json:"initialized_at"`
+	UpdatedAt      time.Time   `json:"updated_at"`
 }
 
 // Metrics is a point-in-time snapshot of a server's health.

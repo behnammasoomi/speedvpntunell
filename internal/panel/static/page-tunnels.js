@@ -9,7 +9,8 @@
     'gre-frp': 'GRE بین دو سرور + FRP (frps روی ایران، frpc روی خارج). پورت عمومی ایران به سرویس مقصد روی سرور خارج متصل می‌شود. مناسب اکثر سرویس‌های TCP/UDP.',
     'backhaul': 'GRE + Backhaul (سرور روی ایران، کلاینت روی خارج). ترنسپورت‌های tcp، tcpmux، udp، ws، wss، wsmux و wssmux پشتیبانی می‌شوند.',
     'xray': 'Xray VLESS + Reality روی سرور خارج و رله TCP داخلی روی سرور ایران. با گزینهٔ دانلود مستقیم، ترنسپورت XHTTP + Reality می‌شود و دانلود کاربر مستقیم از IP عمومی سرور خارج می‌آید.',
-    'gre-link': 'GRE خالص + رله TCP داخلی پنل روی ایران؛ بدون نیاز به باینری اضافه. سرویس مقصد باید روی سرور خارج (یا آدرس GRE آن) در دسترس باشد.'
+    'gre-link': 'GRE خالص + رله TCP داخلی پنل روی ایران؛ بدون نیاز به باینری اضافه. سرویس مقصد باید روی سرور خارج (یا آدرس GRE آن) در دسترس باشد.',
+    'sarab': 'سراب: رله چندمسیرهٔ TCP درون خود پنل بدون GRE و بدون باینری جانبی. هر اتصال جدید کاربر به‌صورت گردشی از یکی از مسیرهای سالم به سرور خارج می‌رود و در صورت خرابی یک مسیر، اتصال‌های جدید خودکار به مسیر سالم بعدی منتقل می‌شوند. حداکثر ۱۶ مسیر host:port؛ خالی = IP عمومی سرور خارج و پورت ورودی سراب.'
   };
   var TRANSPORTS = ['tcp', 'tcpmux', 'udp', 'ws', 'wss', 'wsmux', 'wssmux'];
 
@@ -47,14 +48,19 @@
 
   function tunnelCard(t) {
     var engine = t.engine;
+    var ec = t.engine_config || {};
     var node = S.nodeOf(t.node_id);
     var nodeName = t.node_name || (node ? node.name : '—');
     var nodeIp = node ? node.public_ip : (t.node_public_ip || '');
     var xray = engine === 'xray';
+    var sarab = engine === 'sarab';
     var direct = isDirect(t);
     var directPort = t.target_port || 10443;
-    var targetLabel = xray ? (direct ? 'پورت XHTTP روی خارج' : 'پورت VLESS روی خارج') : 'مقصد';
-    var targetVal = xray ? String(directPort) : ((t.target_host || (engine === 'gre-frp' ? '127.0.0.1' : 'IP GRE خارجی')) + ':' + (t.target_port || ''));
+    var managed = t.xui_managed === true;
+    var sarabHost = ec.service_host || t.target_host || '127.0.0.1';
+    var sarabSvc = String(ec.service_port || '');
+    var targetLabel = xray ? (direct ? 'پورت XHTTP روی خارج' : 'پورت VLESS روی خارج') : (sarab ? 'سرویس مقصد روی خارج' : 'مقصد');
+    var targetVal = xray ? String(directPort) : (sarab ? (sarabHost + ':' + sarabSvc) : ((t.target_host || (engine === 'gre-frp' ? '127.0.0.1' : 'IP GRE خارجی')) + ':' + (t.target_port || '')));
     var engineText = S.engineLabel(engine);
     if (engine === 'backhaul' && t.engine_config && t.engine_config.transport) engineText += ' · ' + t.engine_config.transport;
     if (direct) engineText += ' · XHTTP + REALITY';
@@ -79,9 +85,13 @@
       (t.gre_key ? '<span>کلید GRE: <b>' + S.esc(t.gre_key) + '</b></span>' : '') +
       (t.control_port ? '<span>پورت کنترل: <b>' + S.esc(t.control_port) + '</b></span>' : '') +
       '<span>پروتکل: <b>' + S.esc(String(t.protocol || 'tcp').toUpperCase()) + '</b></span>' +
+      (sarab ? '<span>پورت ورودی سراب: <b>' + S.esc(String(t.target_port || '')) + '</b></span>' : '') +
+      (managed ? '<span>اینباند 3x-ui: <b>#' + S.esc(String(t.xui_inbound_id || '')) + '</b></span>' : '') +
       '<span>آخرین بررسی: <b>' + (t.last_check ? S.timeAgo(t.last_check) : '—') + '</b></span>' +
       (t.latency_ms ? '<span>تأخیر: <b>' + S.fmtMs(t.latency_ms) + '</b></span>' : '') +
-      '</div>';
+      '</div>' +
+      (sarab && ec.sarab_paths ? '<div class="form-note mt-8">مسیرهای سراب: <span class="mono" dir="ltr">' + S.esc(String(ec.sarab_paths)) + '</span></div>' : '') +
+      (t.xui_last_error ? '<div class="form-note mt-8" style="color:#fca5a5">آخرین خطای 3x-ui (Xray داخلی جایگزین شد): ' + S.esc(t.xui_last_error) + '</div>' : '');
 
     var tunnelTraffic = (t.rx_bytes || t.tx_bytes)
       ? (direct
@@ -116,6 +126,8 @@
     if (!t.enabled) flags += '<span class="badge idle">غیرفعال</span>';
     flags += '<span class="tag">' + S.esc(String(t.protocol || 'tcp').toUpperCase()) + '</span>';
     if (direct) flags += '<span class="tag">دانلود مستقیم</span>';
+    if (managed) flags += '<span class="badge ok">مدیریت 3x-ui</span>';
+    else if (xray && t.xui_last_error) flags += '<span class="badge err">Xray داخلی (fallback)</span>';
     if (t.auto_restart) flags += '<span class="tag">بازیابی خودکار</span>';
 
     var clientLink = '';
@@ -196,6 +208,9 @@
       '<label class="field" id="tf-row-control"><span>پورت کنترل تونل (GRE)</span><input type="number" name="control_port" min="1" max="65535" value="' + S.esc(t.control_port || '') + '" placeholder="خالی = تخصیص خودکار از ۷۱۰۰"><small class="hint">فقط روی لینک GRE استفاده می‌شود و از اینترنت عمومی در دسترس نیست.</small></label>' +
       '<label class="field" id="tf-row-targethost"><span>آدرس سرویس مقصد (روی سرور خارج)</span><input type="text" name="target_host" class="ltr" value="' + S.esc(t.target_host || '') + '" placeholder="127.0.0.1"><small class="hint" id="tf-hint-targethost"></small></label>' +
       '<label class="field" id="tf-row-targetport"><span id="tf-lbl-targetport">پورت سرویس مقصد *</span><input type="number" name="target_port" min="1" max="65535" value="' + S.esc(t.target_port || '') + '" placeholder="مثلاً 443"><small class="hint" id="tf-hint-targetport"></small></label>' +
+      '<label class="field" id="tf-row-serviceport"><span>پورت سرویس مقصد روی سرور خارج (سراب) *</span><input type="number" name="service_port" min="1" max="65535" value="' + S.esc(ec.service_port || '') + '" placeholder="مثلاً 443 یا 10443"><small class="hint">سرویسی که باید از طریق سراب در دسترس باشد (مثلاً پورت Xray یا پنل). با پورت ورودی سراب یکی نباشد.</small></label>' +
+      '<label class="field" id="tf-row-servicehost"><span>آدرس سرویس مقصد (سراب، اختیاری)</span><input type="text" name="service_host" class="ltr" value="' + S.esc(ec.service_host || '') + '" placeholder="خالی = 127.0.0.1"><small class="hint">آدرس سرویس مقصد از دید سرور خارج؛ معمولاً 127.0.0.1.</small></label>' +
+      '<label class="field full" id="tf-row-sarabpaths"><span>مسیرهای سراب (اختیاری)</span><textarea name="sarab_paths" dir="ltr" rows="2" placeholder="خالی = IP عمومی سرور خارج : پورت ورودی سراب — مثلاً 203.0.113.20:2023, 203.0.113.21:2023">' + S.esc(ec.sarab_paths || '') + '</textarea><small class="hint">حداکثر ۱۶ مسیر host:port با کاما یا خط جدید. هر اتصال جدید به‌صورت گردشی از یک مسیر سالم می‌رود و مسیر خراب موقتاً کنار گذاشته می‌شود. مسیرها باید به پورت ورودی سراب روی سرورهای خارج (همین نود یا نودهای دیگر با همان Secret) برسند.</small></label>' +
       '<label class="field" id="tf-row-transport"><span>ترنسپورت Backhaul</span><select name="transport">' + selectOptions(transports, ec.transport || 'tcp') + '</select><small class="hint">برای ترنسپورت udp باید پروتکل تونل هم udp باشد.</small></label>' +
       '<label class="field" id="tf-row-sni"><span>دامنه SNI (برای Reality)</span><input type="text" name="server_name" class="ltr" value="' + S.esc(ec.server_name || 'www.cloudflare.com') + '" placeholder="www.cloudflare.com"><small class="hint">دامنه‌ای که Reality خود را شبیه آن نشان می‌دهد؛ باید TLS 1.3 و HTTP/2 داشته باشد.</small></label>' +
       '<label class="field" id="tf-row-flow"><span>Flow (برای Reality)</span><select name="flow">' + selectOptions(flows, (ec.flow === '' ? 'none' : (ec.flow || 'xtls-rprx-vision'))) + '</select></label>' +
@@ -247,15 +262,19 @@
         var targetPort = form.querySelector('input[name="target_port"]');
         var directChk = form.querySelector('input[name="direct_download"]');
         var flowSel = form.querySelector('select[name="flow"]');
+        var servicePort = form.querySelector('input[name="service_port"]');
+        var serviceHost = form.querySelector('input[name="service_host"]');
+        var sarabPaths = form.querySelector('textarea[name="sarab_paths"]');
         var lastEngine = engineSel.value;
 
         function allowedProtocols(engine) {
-          return (engine === 'xray' || engine === 'gre-link') ? ['tcp'] : ['tcp', 'udp'];
+          return (engine === 'xray' || engine === 'gre-link' || engine === 'sarab') ? ['tcp'] : ['tcp', 'udp'];
         }
 
         function defaultsFor(engine) {
           if (engine === 'gre-frp') return { host: '127.0.0.1', port: '' };
           if (engine === 'xray') return { host: '', port: '10443' };
+          if (engine === 'sarab') return { host: '', port: '' };
           return { host: '', port: '' };
         }
 
@@ -322,7 +341,10 @@
           show('tf-row-sni', engine === 'xray');
           show('tf-row-flow', engine === 'xray');
           show('tf-row-control', engine === 'gre-frp' || engine === 'backhaul');
-          show('tf-row-targethost', engine !== 'xray');
+          show('tf-row-targethost', engine !== 'xray' && engine !== 'sarab');
+          show('tf-row-serviceport', engine === 'sarab');
+          show('tf-row-servicehost', engine === 'sarab');
+          show('tf-row-sarabpaths', engine === 'sarab');
           form.querySelector('#tf-engine-hint').textContent = engineHint(engine);
 
           var lbl = form.querySelector('#tf-lbl-targetport');
@@ -331,6 +353,9 @@
           if (engine === 'xray') {
             lbl.textContent = 'پورت ورودی VLESS روی سرور خارج *';
             hintPort.textContent = 'Xray روی این پورت و فقط روی آی‌پی GRE سرور خارج گوش می‌دهد (پیش‌فرض 10443).';
+          } else if (engine === 'sarab') {
+            lbl.textContent = 'پورت ورودی سراب روی سرور خارج *';
+            hintPort.textContent = 'سراب روی 0.0.0.0 این پورت در سرور خارج گوش می‌دهد و فقط اتصال‌های دارای Secret معتبر را می‌پذیرد (پیش‌فرض پیشنهادی 2023). این پورت باید در فایروال سرور خارج باز باشد.';
           } else {
             lbl.textContent = 'پورت سرویس مقصد روی سرور خارج *';
             hintPort.textContent = 'سرویسی که روی سرور خارج اجرا است (مثلاً xray/sing-box یا پنل) روی این پورت گوش می‌دهد.';
@@ -423,11 +448,21 @@
               flow: String(fd.get('flow') || ''),
               direct_download: !!(directChk && directChk.checked)
             };
+          } else if (engine === 'sarab') {
+            payload.engine_config = {
+              service_port: num('service_port'),
+              service_host: String(fd.get('service_host') || '').trim(),
+              sarab_paths: String(fd.get('sarab_paths') || '').trim()
+            };
           }
           if (!payload.name) { errBox.textContent = 'نام تونل را وارد کنید.'; errBox.hidden = false; return; }
           if (!payload.node_id) { errBox.textContent = 'سرور خارجی را انتخاب کنید.'; errBox.hidden = false; return; }
           if (!(payload.public_port >= 1 && payload.public_port <= 65535)) { errBox.textContent = 'پورت عمومی باید بین ۱ تا ۶۵۵۳۵ باشد.'; errBox.hidden = false; return; }
-          if (engine !== 'xray' && !(payload.target_port >= 1 && payload.target_port <= 65535)) { errBox.textContent = 'پورت سرویس مقصد را وارد کنید.'; errBox.hidden = false; return; }
+          if (engine !== 'xray' && !(payload.target_port >= 1 && payload.target_port <= 65535)) { errBox.textContent = engine === 'sarab' ? 'پورت ورودی سراب روی سرور خارج را وارد کنید.' : 'پورت سرویس مقصد را وارد کنید.'; errBox.hidden = false; return; }
+          if (engine === 'sarab') {
+            if (!(payload.engine_config.service_port >= 1 && payload.engine_config.service_port <= 65535)) { errBox.textContent = 'پورت سرویس مقصد روی سرور خارج (service_port) را وارد کنید.'; errBox.hidden = false; return; }
+            if (payload.engine_config.service_port === payload.target_port) { errBox.textContent = 'پورت سرویس مقصد نباید با پورت ورودی سراب یکی باشد.'; errBox.hidden = false; return; }
+          }
           if (engine === 'backhaul' && payload.engine_config.transport === 'udp' && payload.protocol !== 'udp') { errBox.textContent = 'برای ترنسپورت udp باید پروتکل تونل udp باشد.'; errBox.hidden = false; return; }
 
           S.busy(submit, true, isEdit ? 'در حال ذخیره و اعمال…' : 'در حال ساخت و راه‌اندازی…');

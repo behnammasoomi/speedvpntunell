@@ -332,6 +332,17 @@ func (s *Server) apiHandler() http.Handler {
 	mux.HandleFunc("PUT /api/settings", s.requireAuth(s.handleSettingsUpdate))
 	mux.HandleFunc("POST /api/notify/test", s.requireAuth(s.handleNotifyTest))
 
+	// 3x-ui integration (settings, manual inbound/client management, auto fallback).
+	mux.HandleFunc("GET /api/xui/settings", s.requireAuth(s.handleXUISettingsGet))
+	mux.HandleFunc("PUT /api/xui/settings", s.requireAuth(s.handleXUISettingsUpdate))
+	mux.HandleFunc("POST /api/xui/test", s.requireAuth(s.handleXUITest))
+	mux.HandleFunc("GET /api/xui/inbounds", s.requireAuth(s.handleXUIInboundsList))
+	mux.HandleFunc("POST /api/xui/inbounds", s.requireAuth(s.handleXUIInboundCreate))
+	mux.HandleFunc("DELETE /api/xui/inbounds/{id}", s.requireAuth(s.handleXUIInboundDelete))
+	mux.HandleFunc("POST /api/xui/inbounds/{id}/clients", s.requireAuth(s.handleXUIClientAdd))
+	mux.HandleFunc("DELETE /api/xui/inbounds/{id}/clients/{clientId}", s.requireAuth(s.handleXUIClientDelete))
+	mux.HandleFunc("POST /api/xui/ensure", s.requireAuth(s.handleXUIEnsure))
+
 	mux.HandleFunc("GET /api/update/check", s.requireAuth(s.handleUpdateCheck))
 	mux.HandleFunc("POST /api/update/apply", s.requireAuth(s.handleUpdateApply))
 

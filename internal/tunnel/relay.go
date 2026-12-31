@@ -16,6 +16,7 @@ type relayHandle struct {
 	listen  string
 	target  string
 	lastErr string
+	handle  func(context.Context, net.Conn)
 }
 
 // RelayManager runs in-process TCP relays on the hub. A relay accepts user
@@ -53,6 +54,32 @@ func (m *RelayManager) Ensure(key, listenAddr, targetAddr string) error {
 	return nil
 }
 
+// EnsureFunc starts an in-process TCP listener whose accepted connections are
+// handled by the supplied function. It is used by the Sarab multipath engine
+// (hub ingress and node data listener). In dry-run mode the listener is only
+// recorded so status reports stay deterministic.
+func (m *RelayManager) EnsureFunc(key, listenAddr string, handle func(context.Context, net.Conn)) error {
+	if key == "" || listenAddr == "" || handle == nil {
+		return errors.New("relay key, listen and handler are required")
+	}
+	m.Stop(key)
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.dry {
+		m.relays[key] = &relayHandle{listen: listenAddr, handle: handle}
+		return nil
+	}
+	ln, err := net.Listen("tcp", listenAddr)
+	if err != nil {
+		return fmt.Errorf("listen %s: %w", listenAddr, err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	h := &relayHandle{ln: ln, cancel: cancel, listen: listenAddr, handle: handle}
+	m.relays[key] = h
+	go m.serve(ctx, h, ln)
+	return nil
+}
+
 func (m *RelayManager) serve(ctx context.Context, h *relayHandle, ln net.Listener) {
 	for {
 		conn, err := ln.Accept()
@@ -63,6 +90,10 @@ func (m *RelayManager) serve(ctx context.Context, h *relayHandle, ln net.Listene
 			default:
 				return
 			}
+		}
+		if h.handle != nil {
+			go h.handle(ctx, conn)
+			continue
 		}
 		go relayConn(ctx, conn, h.target)
 	}

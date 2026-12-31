@@ -1,0 +1,647 @@
+package panel
+
+import (
+	"encoding/json"
+	"fmt"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"strconv"
+	"strings"
+	"sync"
+	"testing"
+
+	"speedvpntunell/internal/model"
+)
+
+type fakeXUIPanel struct {
+	mu       sync.Mutex
+	nextID   int64
+	inbounds map[int64]*model.XUIInbound
+	creates  int
+	clients  int
+}
+
+func newFakeXUIPanel(t *testing.T) (*fakeXUIPanel, *httptest.Server) {
+	t.Helper()
+	f := &fakeXUIPanel{nextID: 1, inbounds: map[int64]*model.XUIInbound{}}
+	mux := http.NewServeMux()
+	ok := func(w http.ResponseWriter, obj any) {
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{"success": true, "msg": "", "obj": obj})
+	}
+	authed := func(w http.ResponseWriter, r *http.Request) bool {
+		c, err := r.Cookie("3x-ui")
+		if err != nil || c.Value != "panel-session" {
+			w.WriteHeader(http.StatusUnauthorized)
+			return false
+		}
+		return true
+	}
+	mux.HandleFunc("/login", func(w http.ResponseWriter, r *http.Request) {
+		var in struct{ Username, Password string }
+		_ = json.NewDecoder(r.Body).Decode(&in)
+		if in.Username != "admin" || in.Password != "s3cret-pass" {
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(map[string]any{"success": false, "msg": "invalid credentials"})
+			return
+		}
+		http.SetCookie(w, &http.Cookie{Name: "3x-ui", Value: "panel-session", Path: "/"})
+		ok(w, nil)
+	})
+	mux.HandleFunc("/panel/api/inbounds/list", func(w http.ResponseWriter, r *http.Request) {
+		if !authed(w, r) {
+			return
+		}
+		f.mu.Lock()
+		defer f.mu.Unlock()
+		list := make([]model.XUIInbound, 0, len(f.inbounds))
+		for _, inb := range f.inbounds {
+			list = append(list, *inb)
+		}
+		ok(w, list)
+	})
+	mux.HandleFunc("/panel/api/inbounds/get/", func(w http.ResponseWriter, r *http.Request) {
+		if !authed(w, r) {
+			return
+		}
+		id, _ := strconv.ParseInt(strings.TrimPrefix(r.URL.Path, "/panel/api/inbounds/get/"), 10, 64)
+		f.mu.Lock()
+		inb := f.inbounds[id]
+		f.mu.Unlock()
+		if inb == nil {
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(map[string]any{"success": false, "msg": "not found"})
+			return
+		}
+		ok(w, inb)
+	})
+	mux.HandleFunc("/panel/api/inbounds/add", func(w http.ResponseWriter, r *http.Request) {
+		if !authed(w, r) {
+			return
+		}
+		var inb model.XUIInbound
+		_ = json.NewDecoder(r.Body).Decode(&inb)
+		f.mu.Lock()
+		defer f.mu.Unlock()
+		f.creates++
+		inb.ID = f.nextID
+		f.nextID++
+		inb.Tag = fmt.Sprintf("inbound-%d", inb.ID)
+		f.inbounds[inb.ID] = &inb
+		ok(w, inb)
+	})
+	mux.HandleFunc("/panel/api/inbounds/update/", func(w http.ResponseWriter, r *http.Request) {
+		if !authed(w, r) {
+			return
+		}
+		id, _ := strconv.ParseInt(strings.TrimPrefix(r.URL.Path, "/panel/api/inbounds/update/"), 10, 64)
+		var inb model.XUIInbound
+		_ = json.NewDecoder(r.Body).Decode(&inb)
+		f.mu.Lock()
+		defer f.mu.Unlock()
+		cur := f.inbounds[id]
+		if cur == nil {
+			_ = json.NewEncoder(w).Encode(map[string]any{"success": false, "msg": "not found"})
+			return
+		}
+		inb.ID = id
+		inb.Tag = cur.Tag
+		f.inbounds[id] = &inb
+		ok(w, nil)
+	})
+	mux.HandleFunc("/panel/api/inbounds/del/", func(w http.ResponseWriter, r *http.Request) {
+		if !authed(w, r) {
+			return
+		}
+		id, _ := strconv.ParseInt(strings.TrimPrefix(r.URL.Path, "/panel/api/inbounds/del/"), 10, 64)
+		f.mu.Lock()
+		delete(f.inbounds, id)
+		f.mu.Unlock()
+		ok(w, nil)
+	})
+	mux.HandleFunc("/panel/api/inbounds/addClient", func(w http.ResponseWriter, r *http.Request) {
+		if !authed(w, r) {
+			return
+		}
+		var payload struct {
+			ID       int64  `json:"id"`
+			Settings string `json:"settings"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&payload)
+		var incoming struct {
+			Clients []map[string]any `json:"clients"`
+		}
+		_ = json.Unmarshal([]byte(payload.Settings), &incoming)
+		f.mu.Lock()
+		defer f.mu.Unlock()
+		inb := f.inbounds[payload.ID]
+		if inb == nil {
+			_ = json.NewEncoder(w).Encode(map[string]any{"success": false, "msg": "inbound not found"})
+			return
+		}
+		f.clients++
+		appendClient(inb, incoming.Clients...)
+		ok(w, nil)
+	})
+	mux.HandleFunc("/panel/api/inbounds/updateClient/", func(w http.ResponseWriter, r *http.Request) {
+		if !authed(w, r) {
+			return
+		}
+		oldID := strings.TrimPrefix(r.URL.Path, "/panel/api/inbounds/updateClient/")
+		var payload struct {
+			ID       int64  `json:"id"`
+			Settings string `json:"settings"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&payload)
+		var incoming struct {
+			Clients []map[string]any `json:"clients"`
+		}
+		_ = json.Unmarshal([]byte(payload.Settings), &incoming)
+		f.mu.Lock()
+		defer f.mu.Unlock()
+		inb := f.inbounds[payload.ID]
+		if inb == nil {
+			_ = json.NewEncoder(w).Encode(map[string]any{"success": false, "msg": "inbound not found"})
+			return
+		}
+		var doc map[string]any
+		_ = json.Unmarshal([]byte(inb.Settings), &doc)
+		clients, _ := doc["clients"].([]any)
+		replaced := false
+		for i, cl := range clients {
+			if m, ok := cl.(map[string]any); ok && m["id"] == oldID {
+				clients[i] = incoming.Clients[0]
+				replaced = true
+			}
+		}
+		if !replaced && len(incoming.Clients) > 0 {
+			clients = append(clients, incoming.Clients[0])
+		}
+		doc["clients"] = clients
+		raw, _ := json.Marshal(doc)
+		inb.Settings = string(raw)
+		ok(w, nil)
+	})
+	mux.HandleFunc("/panel/api/inbounds/", func(w http.ResponseWriter, r *http.Request) {
+		if !authed(w, r) {
+			return
+		}
+		parts := strings.Split(strings.TrimPrefix(r.URL.Path, "/panel/api/inbounds/"), "/")
+		if len(parts) == 3 && parts[1] == "delClient" {
+			id, _ := strconv.ParseInt(parts[0], 10, 64)
+			f.mu.Lock()
+			defer f.mu.Unlock()
+			inb := f.inbounds[id]
+			if inb != nil {
+				var doc map[string]any
+				_ = json.Unmarshal([]byte(inb.Settings), &doc)
+				clients, _ := doc["clients"].([]any)
+				kept := make([]any, 0, len(clients))
+				for _, cl := range clients {
+					if m, ok := cl.(map[string]any); ok && m["id"] == parts[2] {
+						continue
+					}
+					kept = append(kept, cl)
+				}
+				doc["clients"] = kept
+				raw, _ := json.Marshal(doc)
+				inb.Settings = string(raw)
+			}
+			ok(w, nil)
+			return
+		}
+		http.NotFound(w, r)
+	})
+	mux.HandleFunc("/panel/api/clients/add", func(w http.ResponseWriter, r *http.Request) {
+		if !authed(w, r) {
+			return
+		}
+		body, _ := io.ReadAll(r.Body)
+		var in map[string]any
+		_ = json.Unmarshal(body, &in)
+		ids, _ := in["inboundIds"].([]any)
+		if len(ids) == 0 {
+			_ = json.NewEncoder(w).Encode(map[string]any{"success": false, "msg": "no inbound"})
+			return
+		}
+		id := int64(ids[0].(float64))
+		f.mu.Lock()
+		defer f.mu.Unlock()
+		if inb := f.inbounds[id]; inb != nil {
+			appendClient(inb, in)
+		}
+		ok(w, nil)
+	})
+	srv := httptest.NewServer(mux)
+	t.Cleanup(srv.Close)
+	return f, srv
+}
+
+func appendClient(inb *model.XUIInbound, clients ...map[string]any) {
+	var doc map[string]any
+	_ = json.Unmarshal([]byte(inb.Settings), &doc)
+	existing, _ := doc["clients"].([]any)
+	for _, cl := range clients {
+		existing = append(existing, cl)
+	}
+	doc["clients"] = existing
+	raw, _ := json.Marshal(doc)
+	inb.Settings = string(raw)
+}
+
+func parseSettingsClients(t *testing.T, settings string) []map[string]any {
+	t.Helper()
+	var doc struct {
+		Clients []map[string]any `json:"clients"`
+	}
+	if err := json.Unmarshal([]byte(settings), &doc); err != nil {
+		t.Fatalf("parse clients from %q: %v", settings, err)
+	}
+	return doc.Clients
+}
+
+func TestPanelXUISettingsValidationAndRedaction(t *testing.T) {
+	p := newTestPanel(t, true)
+	expectStatus(t, "login", p.login(testAdminUser, testAdminPass, ""), http.StatusOK)
+
+	// Default settings include a redacted XUI block and never a password.
+	resp := p.request(http.MethodGet, "/panel/api/settings", nil)
+	expectStatus(t, "get settings", resp, http.StatusOK)
+	settings := resp.obj(t)["settings"].(map[string]any)
+	xui := settings["xui"].(map[string]any)
+	if _, hasPass := xui["password"]; hasPass {
+		t.Fatalf("settings leaked password field: %+v", xui)
+	}
+	if xui["has_password"] != false || xui["enabled"] != false {
+		t.Fatalf("unexpected default xui settings: %+v", xui)
+	}
+
+	bad := []map[string]any{
+		{"url": "ftp://panel.example.com", "username": "admin", "password": "x", "enabled": true},
+		{"url": "http://panel.example.com", "username": "", "password": "x", "enabled": true},
+		{"url": "http://panel.example.com", "username": "admin", "password": "", "enabled": true},
+		{"url": "http://panel.example.com", "username": "admin", "password": "x", "web_base_path": "../etc"},
+		{"url": "http://panel.example.com", "username": "admin", "password": "x", "protocol": "trojan"},
+		{"url": "http://panel.example.com", "username": "admin", "password": "x", "domain": "bad domain!"},
+	}
+	for i, body := range bad {
+		resp = p.request(http.MethodPut, "/panel/api/xui/settings", body)
+		if resp.status != http.StatusBadRequest {
+			t.Errorf("bad xui settings #%d: status %d body %s", i, resp.status, resp.text())
+		}
+	}
+
+	resp = p.request(http.MethodPut, "/panel/api/xui/settings", map[string]any{
+		"url": "http://panel.example.com/", "username": "admin", "password": "s3cret-pass",
+		"web_base_path": "/secret-panel/", "enabled": true, "auto_create": true,
+		"domain": "Iran.Example.com", "protocol": "vless",
+	})
+	expectStatus(t, "save xui settings", resp, http.StatusOK)
+	body := resp.obj(t)["settings"].(map[string]any)
+	if body["has_password"] != true || body["enabled"] != true || body["auto_create"] != true {
+		t.Fatalf("unexpected saved xui settings: %+v", body)
+	}
+	if _, hasPass := body["password"]; hasPass {
+		t.Fatalf("update response leaked password: %+v", body)
+	}
+	if body["url"] != "http://panel.example.com" || body["web_base_path"] != "secret-panel" || body["domain"] != "iran.example.com" {
+		t.Fatalf("settings not normalized: %+v", body)
+	}
+	stored := p.store.Settings().XUI
+	if stored.Password != "s3cret-pass" || !stored.Enabled || !stored.AutoCreate {
+		t.Fatalf("stored xui settings mismatch: %+v", stored)
+	}
+
+	// Updating without a password preserves the stored one; changing username
+	// with an empty password should not wipe it.
+	resp = p.request(http.MethodPut, "/panel/api/xui/settings", map[string]any{"auto_create": false})
+	expectStatus(t, "partial xui update", resp, http.StatusOK)
+	if p.store.Settings().XUI.Password != "s3cret-pass" || p.store.Settings().XUI.AutoCreate {
+		t.Fatalf("partial update lost credentials or ignored flag")
+	}
+	// Expose password through the API only when explicitly requested with the
+	// clear_password flag.
+	resp = p.request(http.MethodPut, "/panel/api/xui/settings", map[string]any{"clear_password": true, "enabled": false})
+	expectStatus(t, "clear password", resp, http.StatusOK)
+	if p.store.Settings().XUI.Password != "" {
+		t.Fatalf("password should be cleared")
+	}
+}
+
+func TestPanelXUIInboundAndClientManagement(t *testing.T) {
+	fake, xuiSrv := newFakeXUIPanel(t)
+	p := newTestPanel(t, true)
+	expectStatus(t, "login", p.login(testAdminUser, testAdminPass, ""), http.StatusOK)
+
+	resp := p.request(http.MethodPut, "/panel/api/xui/settings", map[string]any{
+		"url": xuiSrv.URL, "username": "admin", "password": "s3cret-pass",
+		"enabled": true, "auto_create": false,
+	})
+	expectStatus(t, "save xui", resp, http.StatusOK)
+
+	// Connection test lists inbounds.
+	resp = p.request(http.MethodPost, "/panel/api/xui/test", map[string]any{})
+	expectStatus(t, "xui test", resp, http.StatusOK)
+	if resp.obj(t)["success"] != true || int(resp.obj(t)["inbounds_count"].(float64)) != 0 {
+		t.Fatalf("unexpected test response: %s", resp.text())
+	}
+
+	// Bad credentials must fail cleanly.
+	resp = p.request(http.MethodPost, "/panel/api/xui/test", map[string]any{"password": "wrong"})
+	if resp.status != http.StatusBadGateway {
+		t.Fatalf("wrong credentials: status %d body %s", resp.status, resp.text())
+	}
+
+	// Build a VLESS+REALITY inbound via the API.
+	resp = p.request(http.MethodPost, "/panel/api/xui/inbounds", map[string]any{
+		"build": map[string]any{
+			"port": 20443, "remark": "manual-test", "tag": "manual-tag",
+			"email": "manual@example.com", "sni": "www.cloudflare.com",
+			"private_key": "priv-key", "short_id": "ab12", "xhttp": true, "path": "/xhttp",
+		},
+	})
+	expectStatus(t, "create inbound", resp, http.StatusCreated)
+	inboundID := int(resp.obj(t)["id"].(float64))
+	if inboundID != 1 {
+		t.Fatalf("unexpected inbound id %d", inboundID)
+	}
+	fake.mu.Lock()
+	created := *fake.inbounds[1]
+	fake.mu.Unlock()
+	if created.Port != 20443 || created.Protocol != "vless" || created.Remark != "manual-test" {
+		t.Fatalf("unexpected created inbound: %+v", created)
+	}
+	clients := parseSettingsClients(t, created.Settings)
+	if len(clients) != 1 || clients[0]["email"] != "manual@example.com" || clients[0]["flow"] != "" {
+		t.Fatalf("unexpected created clients: %+v", clients)
+	}
+
+	// Manual JSON creation validates both settings and stream_settings.
+	resp = p.request(http.MethodPost, "/panel/api/xui/inbounds", map[string]any{
+		"port": 20444, "remark": "raw", "settings": "{bad", "stream_settings": "{}",
+	})
+	expectStatus(t, "bad raw inbound", resp, http.StatusBadRequest)
+	resp = p.request(http.MethodPost, "/panel/api/xui/inbounds", map[string]any{
+		"port": 20444, "protocol": "vless", "remark": "raw",
+		"settings":        `{"clients":[],"decryption":"none"}`,
+		"stream_settings": `{"network":"tcp","security":"none"}`,
+	})
+	expectStatus(t, "raw inbound", resp, http.StatusCreated)
+	resp = p.request(http.MethodGet, "/panel/api/xui/inbounds", nil)
+	expectStatus(t, "list inbounds", resp, http.StatusOK)
+	if int(resp.obj(t)["count"].(float64)) != 2 {
+		t.Fatalf("expected 2 inbounds: %s", resp.text())
+	}
+
+	// Add and delete a client.
+	resp = p.request(http.MethodPost, "/panel/api/xui/inbounds/1/clients", map[string]any{
+		"email": "new-user@example.com", "flow": "xtls-rprx-vision",
+	})
+	expectStatus(t, "add client", resp, http.StatusCreated)
+	clientObj := resp.obj(t)["client"].(map[string]any)
+	clientID := clientObj["id"].(string)
+	if len(clientID) < 30 || !strings.Contains(clientID, "-") {
+		t.Fatalf("expected generated UUID client id, got %q", clientID)
+	}
+	fake.mu.Lock()
+	clientCount := len(parseSettingsClients(t, fake.inbounds[1].Settings))
+	fake.mu.Unlock()
+	if clientCount != 2 {
+		t.Fatalf("expected 2 clients in inbound, got %d", clientCount)
+	}
+	resp = p.request(http.MethodPost, "/panel/api/xui/inbounds/1/clients", map[string]any{
+		"email": "bad email with spaces",
+	})
+	expectStatus(t, "bad client email", resp, http.StatusBadRequest)
+	resp = p.request(http.MethodDelete, "/panel/api/xui/inbounds/1/clients/"+clientID, nil)
+	expectStatus(t, "delete client", resp, http.StatusOK)
+	fake.mu.Lock()
+	clientCount = len(parseSettingsClients(t, fake.inbounds[1].Settings))
+	fake.mu.Unlock()
+	if clientCount != 1 {
+		t.Fatalf("expected 1 client after delete, got %d", clientCount)
+	}
+	resp = p.request(http.MethodDelete, "/panel/api/xui/inbounds/2", nil)
+	expectStatus(t, "delete inbound", resp, http.StatusOK)
+	fake.mu.Lock()
+	remaining := len(fake.inbounds)
+	fake.mu.Unlock()
+	if remaining != 1 {
+		t.Fatalf("expected 1 inbound after delete, got %d", remaining)
+	}
+	// Invalid IDs are rejected.
+	resp = p.request(http.MethodDelete, "/panel/api/xui/inbounds/abc", nil)
+	expectStatus(t, "bad inbound id", resp, http.StatusBadRequest)
+}
+
+func TestPanelXUIAutoInboundFallbackAndLocalFallback(t *testing.T) {
+	fake, xuiSrv := newFakeXUIPanel(t)
+	p := newTestPanel(t, true)
+	expectStatus(t, "login", p.login(testAdminUser, testAdminPass, ""), http.StatusOK)
+
+	fakeAgent := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		if strings.HasSuffix(r.URL.Path, "/apply") {
+			var req model.ApplyRequest
+			_ = json.NewDecoder(r.Body).Decode(&req)
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"status": map[string]any{
+					"id": req.Tunnel.ID, "engine": req.Tunnel.Engine, "active": true,
+					"status": model.StatusRunning, "message": "agent applied", "target_port": req.Tunnel.TargetPort,
+				},
+			})
+			return
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{"ok": true})
+	}))
+	defer fakeAgent.Close()
+
+	resp := p.request(http.MethodPost, "/panel/api/nodes", map[string]any{
+		"name": "XUI Node", "public_ip": "198.51.100.20", "agent_url": fakeAgent.URL,
+	})
+	expectStatus(t, "create node", resp, http.StatusCreated)
+	nodeID := resp.obj(t)["node"].(map[string]any)["id"].(string)
+
+	// Enable 3x-ui with auto-create.
+	resp = p.request(http.MethodPut, "/panel/api/xui/settings", map[string]any{
+		"url": xuiSrv.URL, "username": "admin", "password": "s3cret-pass",
+		"enabled": true, "auto_create": true, "domain": "iran.example.com",
+	})
+	expectStatus(t, "enable xui", resp, http.StatusOK)
+
+	resp = p.request(http.MethodPost, "/panel/api/tunnels", map[string]any{
+		"name": "Xray Auto", "node_id": nodeID, "engine": "xray", "protocol": "tcp",
+		"public_port": 19443, "target_port": 10443, "auto_start": false, "enabled": true,
+	})
+	expectStatus(t, "create xray tunnel", resp, http.StatusCreated)
+	tun := resp.obj(t)["tunnel"].(map[string]any)
+	tunnelID := tun["id"].(string)
+	ec := tun["engine_config"].(map[string]any)
+	tunnelUUID := ec["uuid"].(string)
+	privateKey := ec["private_key"].(string)
+	shortID := ec["short_id"].(string)
+	serverName := ec["server_name"].(string)
+
+	// First apply: inbound is missing -> auto-created in 3x-ui with the tunnel's
+	// own keys, port and client UUID, and the tunnel becomes xui_managed.
+	resp = p.request(http.MethodPost, "/panel/api/tunnels/"+tunnelID+"/apply", nil)
+	expectStatus(t, "apply xray tunnel", resp, http.StatusOK)
+	out := resp.obj(t)
+	apply := out["apply"].(map[string]any)
+	if apply["ok"] != true {
+		t.Fatalf("apply failed: %+v", apply)
+	}
+	view := out["tunnel"].(map[string]any)
+	if view["xui_managed"] != true || int(view["xui_inbound_id"].(float64)) != 1 {
+		t.Fatalf("tunnel should be xui_managed with inbound 1: %+v", view)
+	}
+	fake.mu.Lock()
+	if fake.creates != 1 || len(fake.inbounds) != 1 {
+		fake.mu.Unlock()
+		t.Fatalf("expected exactly one created inbound, creates=%d total=%d", fake.creates, len(fake.inbounds))
+	}
+	inb := *fake.inbounds[1]
+	fake.mu.Unlock()
+	if inb.Port != 10443 || inb.Protocol != "vless" || inb.Remark != "Xray Auto ["+tunnelID+"]" {
+		t.Fatalf("auto-created inbound mismatch: %+v", inb)
+	}
+	if inb.Tag != "inbound-1" {
+		t.Fatalf("fake should model 3x-ui v2 tag rewrite, got %q", inb.Tag)
+	}
+	clients := parseSettingsClients(t, inb.Settings)
+	if len(clients) != 1 || clients[0]["id"] != tunnelUUID || clients[0]["email"] != "svp-"+tunnelID || clients[0]["flow"] != "xtls-rprx-vision" {
+		t.Fatalf("auto-created client mismatch: %+v", clients)
+	}
+	var stream map[string]any
+	if err := json.Unmarshal([]byte(inb.StreamSettings), &stream); err != nil {
+		t.Fatalf("parse stream settings: %v", err)
+	}
+	if stream["network"] != "tcp" || stream["security"] != "reality" {
+		t.Fatalf("unexpected stream: %+v", stream)
+	}
+	reality := stream["realitySettings"].(map[string]any)
+	if reality["privateKey"] != privateKey || reality["dest"] != serverName+":443" {
+		t.Fatalf("reality settings do not match tunnel keys: %+v", reality)
+	}
+	sns := reality["serverNames"].([]any)
+	sids := reality["shortIds"].([]any)
+	if len(sns) != 1 || sns[0] != serverName || len(sids) != 1 || sids[0] != shortID {
+		t.Fatalf("reality names/shortId mismatch: %+v", reality)
+	}
+
+	// Second apply reuses the found inbound (matched by remark even though
+	// 3x-ui rewrote the tag) and does not duplicate either inbound or client.
+	resp = p.request(http.MethodPost, "/panel/api/tunnels/"+tunnelID+"/apply", nil)
+	expectStatus(t, "re-apply xray tunnel", resp, http.StatusOK)
+	fake.mu.Lock()
+	createsAfter := fake.creates
+	inbAfter := *fake.inbounds[1]
+	fake.mu.Unlock()
+	if createsAfter != 1 {
+		t.Fatalf("second apply should not create another inbound (creates=%d)", createsAfter)
+	}
+	if got := len(parseSettingsClients(t, inbAfter.Settings)); got != 1 {
+		t.Fatalf("second apply duplicated client (count=%d)", got)
+	}
+
+	// Direct Download tunnel creates an XHTTP inbound with an empty-flow client.
+	resp = p.request(http.MethodPost, "/panel/api/tunnels", map[string]any{
+		"name": "Xray Direct", "node_id": nodeID, "engine": "xray", "protocol": "tcp",
+		"public_port": 19444, "target_port": 18443, "auto_start": false, "enabled": true,
+		"engine_config": map[string]any{"direct_download": true},
+	})
+	expectStatus(t, "create direct xray tunnel", resp, http.StatusCreated)
+	directID := resp.obj(t)["tunnel"].(map[string]any)["id"].(string)
+	resp = p.request(http.MethodPost, "/panel/api/tunnels/"+directID+"/apply", nil)
+	expectStatus(t, "apply direct xray tunnel", resp, http.StatusOK)
+	fake.mu.Lock()
+	if len(fake.inbounds) != 2 {
+		fake.mu.Unlock()
+		t.Fatalf("expected second inbound for direct tunnel, have %d", len(fake.inbounds))
+	}
+	directInb := *fake.inbounds[2]
+	fake.mu.Unlock()
+	if directInb.Port != 18443 {
+		t.Fatalf("direct inbound port = %d, want 18443", directInb.Port)
+	}
+	directStream := map[string]any{}
+	_ = json.Unmarshal([]byte(directInb.StreamSettings), &directStream)
+	if directStream["network"] != "xhttp" {
+		t.Fatalf("direct inbound should use xhttp: %+v", directStream)
+	}
+	directClients := parseSettingsClients(t, directInb.Settings)
+	if len(directClients) != 1 || directClients[0]["flow"] != "" {
+		t.Fatalf("xhttp client must have empty flow: %+v", directClients)
+	}
+
+	// 3x-ui unreachable -> apply must fall back to the local Xray process with
+	// a clear warning and surface the error in the tunnel view.
+	dead := httptest.NewServer(http.NotFoundHandler())
+	deadURL := dead.URL
+	dead.Close()
+	resp = p.request(http.MethodPut, "/panel/api/xui/settings", map[string]any{
+		"url": deadURL, "username": "admin", "password": "s3cret-pass",
+	})
+	expectStatus(t, "point xui to dead server", resp, http.StatusOK)
+	resp = p.request(http.MethodPost, "/panel/api/tunnels", map[string]any{
+		"name": "Xray Fallback", "node_id": nodeID, "engine": "xray", "protocol": "tcp",
+		"public_port": 19445, "target_port": 19446, "auto_start": false, "enabled": true,
+	})
+	expectStatus(t, "create fallback tunnel", resp, http.StatusCreated)
+	fallbackID := resp.obj(t)["tunnel"].(map[string]any)["id"].(string)
+	resp = p.request(http.MethodPost, "/panel/api/tunnels/"+fallbackID+"/apply", nil)
+	expectStatus(t, "apply fallback tunnel", resp, http.StatusOK)
+	out = resp.obj(t)
+	apply = out["apply"].(map[string]any)
+	if apply["ok"] != true {
+		t.Fatalf("fallback apply should still succeed with local xray: %+v", apply)
+	}
+	warnings, _ := apply["warnings"].([]any)
+	xuiWarn := false
+	for _, w := range warnings {
+		if s, ok := w.(string); ok && strings.Contains(s, "3x-ui") {
+			xuiWarn = true
+		}
+	}
+	if !xuiWarn {
+		t.Fatalf("missing xui fallback warning: %+v", warnings)
+	}
+	fbView := out["tunnel"].(map[string]any)
+	if fbView["xui_managed"] == true {
+		t.Fatalf("fallback tunnel must not be marked xui_managed: %+v", fbView)
+	}
+	if msg, _ := fbView["xui_last_error"].(string); msg == "" {
+		t.Fatalf("fallback tunnel should expose xui_last_error: %+v", fbView)
+	}
+	stored, _ := p.store.Tunnel(fallbackID)
+	if stored.EngineConfig["xui_managed"] == true {
+		t.Fatalf("stored fallback tunnel should not be xui_managed")
+	}
+	if p.srv.mgr == nil {
+		t.Fatal("manager missing")
+	}
+
+	// POST /api/xui/ensure works with working 3x-ui and turns the tunnel managed.
+	resp = p.request(http.MethodPut, "/panel/api/xui/settings", map[string]any{
+		"url": xuiSrv.URL, "username": "admin", "password": "s3cret-pass",
+	})
+	expectStatus(t, "restore xui url", resp, http.StatusOK)
+	resp = p.request(http.MethodPost, "/panel/api/xui/ensure", map[string]any{"tunnel_id": fallbackID})
+	expectStatus(t, "xui ensure", resp, http.StatusOK)
+	ensureOut := resp.obj(t)
+	xuiRes := ensureOut["xui"].(map[string]any)
+	if xuiRes["managed"] != true || xuiRes["created"] != true {
+		t.Fatalf("unexpected ensure result: %+v", xuiRes)
+	}
+	fake.mu.Lock()
+	total := len(fake.inbounds)
+	fake.mu.Unlock()
+	if total != 3 {
+		t.Fatalf("expected 3 inbounds after ensure, got %d", total)
+	}
+	fbView = ensureOut["tunnel"].(map[string]any)
+	if fbView["xui_managed"] != true || fbView["xui_last_error"] != nil {
+		t.Fatalf("ensure should clear previous error and mark managed: %+v", fbView)
+	}
+}

@@ -121,7 +121,7 @@ func Hex(s string) error {
 
 func Engine(s string) error {
 	switch s {
-	case "gre-frp", "gre-link", "backhaul", "xray":
+	case "gre-frp", "gre-link", "backhaul", "xray", "sarab":
 		return nil
 	default:
 		return errors.New("unsupported tunnel engine")

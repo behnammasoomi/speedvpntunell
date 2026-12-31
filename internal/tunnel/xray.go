@@ -76,6 +76,11 @@ func (e *XrayEngine) Apply(ctx context.Context, env Env, in ApplyInput) (string,
 		return "", err
 	}
 	if env.Role == model.RoleNode {
+		if XUIManaged(t) {
+			// The matching inbound was created/located in the 3x-ui panel by the
+			// hub; 3x-ui owns the Xray process on 0.0.0.0:<target_port>.
+			return "Xray inbound managed by 3x-ui on 0.0.0.0:" + strconv.Itoa(t.TargetPort), nil
+		}
 		bin, err := resolveBinary(env, env.Settings.XrayBinary, "xray")
 		if err != nil {
 			return "", err
@@ -142,6 +147,20 @@ func (e *XrayEngine) Status(ctx context.Context, env Env, in ApplyInput) (Status
 	}
 	st.RXBytes, st.TXBytes = LinkCounters(iface)
 	if env.Role == model.RoleNode {
+		if XUIManaged(t) {
+			if env.DryRun {
+				st.Active, st.State, st.Message = true, model.StatusRunning, "3x-ui managed inbound (dry-run)"
+				return st, nil
+			}
+			lat, err := dialLatency("127.0.0.1:"+strconv.Itoa(t.TargetPort), 1500*time.Millisecond)
+			if err != nil {
+				st.State = model.StatusDegraded
+				st.Message = "3x-ui managed inbound is not listening on 127.0.0.1:" + strconv.Itoa(t.TargetPort) + ": " + err.Error()
+				return st, nil
+			}
+			st.Active, st.State, st.Message, st.LatencyMS = true, model.StatusRunning, "3x-ui managed inbound running on port "+strconv.Itoa(t.TargetPort), lat
+			return st, nil
+		}
 		key := procKey(env, t.ID, "xray")
 		if !env.Procs.Running(key) {
 			st.State = model.StatusStopped

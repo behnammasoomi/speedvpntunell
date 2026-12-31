@@ -31,6 +31,12 @@ func DirectDownload(t model.Tunnel) bool {
 	return t.Engine == model.EngineXray && truthy(t.EngineConfig["direct_download"])
 }
 
+// XUIManaged reports whether the tunnel's Xray inbound is served by 3x-ui
+// instead of the node agent's own Xray process.
+func XUIManaged(t model.Tunnel) bool {
+	return t.Engine == model.EngineXray && truthy(t.EngineConfig["xui_managed"])
+}
+
 func truthy(v any) bool {
 	switch x := v.(type) {
 	case bool:

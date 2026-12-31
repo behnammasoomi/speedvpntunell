@@ -7,32 +7,32 @@ import (
 	"time"
 
 	"speedvpntunell/internal/model"
-	"speedvpntunell/internal/tunnel"
 	"speedvpntunell/internal/store"
+	"speedvpntunell/internal/tunnel"
 )
 
 // Autopilot manages automatic carrier switching for tunnels
 type Autopilot struct {
-	mu           sync.RWMutex
-	store        *store.Store
-	tunnelMgr    *tunnel.Manager
-	checkTicker  *time.Ticker
-	stopCh       chan struct{}
-	wg           sync.WaitGroup
-	config       map[string]*model.AutopilotConfig // tunnelID -> config
-	lastSwitch   map[string]time.Time             // tunnelID -> last switch time
+	mu            sync.RWMutex
+	store         *store.Store
+	tunnelMgr     *tunnel.Manager
+	checkTicker   *time.Ticker
+	stopCh        chan struct{}
+	wg            sync.WaitGroup
+	config        map[string]*model.AutopilotConfig // tunnelID -> config
+	lastSwitch    map[string]time.Time              // tunnelID -> last switch time
 	switchHistory map[string][]model.CarrierSwitchEvent
-	notifyFunc   func(event string, data interface{}) // webhook/telegram callback
+	notifyFunc    func(event string, data interface{}) // webhook/telegram callback
 }
 
 // NewAutopilot creates a new autopilot instance
 func NewAutopilot(st *store.Store, tm *tunnel.Manager) *Autopilot {
 	return &Autopilot{
-		store:        st,
-		tunnelMgr:    tm,
-		stopCh:       make(chan struct{}),
-		config:       make(map[string]*model.AutopilotConfig),
-		lastSwitch:   make(map[string]time.Time),
+		store:         st,
+		tunnelMgr:     tm,
+		stopCh:        make(chan struct{}),
+		config:        make(map[string]*model.AutopilotConfig),
+		lastSwitch:    make(map[string]time.Time),
 		switchHistory: make(map[string][]model.CarrierSwitchEvent),
 	}
 }
@@ -283,14 +283,14 @@ func (a *Autopilot) getCurrentCarrier(t model.Tunnel) string {
 // switchCarrier performs the carrier switch
 func (a *Autopilot) switchCarrier(ctx context.Context, t model.Tunnel, from, to string, cfg *model.AutopilotConfig, triggeredBy string) {
 	event := model.CarrierSwitchEvent{
-		ID:           model.NewSwitchID(),
-		TunnelID:     t.ID,
-		FromCarrier:  from,
-		ToCarrier:    to,
-		Reason:       "autopilot health check failed",
-		TriggeredBy:  triggeredBy,
-		CreatedAt:    time.Now().UTC(),
-		Success:      false,
+		ID:          model.NewSwitchID(),
+		TunnelID:    t.ID,
+		FromCarrier: from,
+		ToCarrier:   to,
+		Reason:      "autopilot health check failed",
+		TriggeredBy: triggeredBy,
+		CreatedAt:   time.Now().UTC(),
+		Success:     false,
 	}
 
 	// Parse new carrier
@@ -386,9 +386,9 @@ func (a *Autopilot) GetStats() map[string]interface{} {
 		}
 	}
 	return map[string]interface{}{
-		"configured_tunnels": len(a.config),
-		"total_switches":     totalSwitches,
+		"configured_tunnels":  len(a.config),
+		"total_switches":      totalSwitches,
 		"successful_switches": successfulSwitches,
-		"last_check":         time.Now().UTC(),
+		"last_check":          time.Now().UTC(),
 	}
 }

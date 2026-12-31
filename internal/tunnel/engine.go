@@ -96,6 +96,7 @@ func NewManager(env Env) *Manager {
 	m.Register(&BackhaulEngine{})
 	m.Register(&XrayEngine{})
 	m.Register(&GRELinkEngine{})
+	m.Register(&SarabEngine{})
 	return m
 }
 
@@ -124,7 +125,7 @@ func (m *Manager) Engine(name string) (Engine, bool) {
 
 func (m *Manager) EngineInfos() []EngineInfo {
 	env := m.Env()
-	order := []string{model.EngineGREFRP, model.EngineBackhaul, model.EngineXray, model.EngineGRELink}
+	order := []string{model.EngineGREFRP, model.EngineBackhaul, model.EngineXray, model.EngineGRELink, string(model.EngineSarab)}
 	out := make([]EngineInfo, 0, len(order))
 	for _, name := range order {
 		if e, ok := m.engines[name]; ok {

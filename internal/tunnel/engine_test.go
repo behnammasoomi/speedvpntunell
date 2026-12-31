@@ -775,8 +775,8 @@ func TestManagerApplyAndShutdown(t *testing.T) {
 	env.Settings.PublicIP = "203.0.113.10"
 	mgr := NewManager(env)
 	infos := mgr.EngineInfos()
-	if len(infos) != 4 {
-		t.Fatalf("expected 4 engines, got %d", len(infos))
+	if len(infos) != 5 {
+		t.Fatalf("expected 5 engines, got %d", len(infos))
 	}
 	seen := map[string]bool{}
 	for _, info := range infos {
@@ -788,7 +788,7 @@ func TestManagerApplyAndShutdown(t *testing.T) {
 		}
 		seen[info.Name] = true
 	}
-	for _, name := range []string{"gre-frp", "backhaul", "xray", "gre-link"} {
+	for _, name := range []string{"gre-frp", "backhaul", "xray", "gre-link", "sarab"} {
 		if !seen[name] {
 			t.Errorf("engine %s missing from EngineInfos", name)
 		}

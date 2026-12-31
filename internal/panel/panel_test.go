@@ -428,8 +428,8 @@ func TestPanelFullFlow(t *testing.T) {
 		t.Fatalf("unexpected overview flags: %+v", ov)
 	}
 	engines := ov["engines"].([]any)
-	if len(engines) != 4 {
-		t.Fatalf("expected 4 engines, got %d", len(engines))
+	if len(engines) != 5 {
+		t.Fatalf("expected 5 engines, got %d", len(engines))
 	}
 	panelInfo := ov["panel"].(map[string]any)
 	if panelInfo["base"] != "/panel" || panelInfo["public_ip"] != "203.0.113.10" {
@@ -451,7 +451,7 @@ func TestPanelFullFlow(t *testing.T) {
 			t.Errorf("engine not ready or unlabeled in dry-run: %+v", e)
 		}
 	}
-	for _, name := range []string{"gre-frp", "backhaul", "xray", "gre-link"} {
+	for _, name := range []string{"gre-frp", "backhaul", "xray", "gre-link", "sarab"} {
 		if !gotEngines[name] {
 			t.Errorf("engine %s missing", name)
 		}

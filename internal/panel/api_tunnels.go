@@ -63,10 +63,20 @@ type tunnelView struct {
 	ClientLink     string `json:"client_link,omitempty"`
 	DirectLink     string `json:"direct_link,omitempty"`
 	SpareLink      string `json:"spare_link,omitempty"`
+	XUIManaged     bool   `json:"xui_managed,omitempty"`
+	XUIInboundID   int64  `json:"xui_inbound_id,omitempty"`
+	XUILastError   string `json:"xui_last_error,omitempty"`
 }
 
 func (s *Server) viewOf(t model.Tunnel, nodes []model.Node) tunnelView {
 	v := tunnelView{Tunnel: t, DirectDownload: tunnel.DirectDownload(t)}
+	v.XUIManaged = tunnel.XUIManaged(t)
+	if t.EngineConfig != nil {
+		if id, ok := cfgInt64(t.EngineConfig["xui_inbound_id"]); ok {
+			v.XUIInboundID = id
+		}
+		v.XUILastError = strVal(t.EngineConfig["xui_last_error"])
+	}
 	var nodeIP string
 	for _, n := range nodes {
 		if n.ID == t.NodeID {
@@ -399,9 +409,83 @@ func sanitizeEngineConfig(engine string, incoming map[string]any, prev model.Tun
 			}
 		}
 		return cfg, nil
+	case string(model.EngineSarab):
+		cfg := map[string]any{}
+		if prev.Engine == string(model.EngineSarab) && prev.EngineConfig != nil {
+			for k, v := range prev.EngineConfig {
+				cfg[k] = v
+			}
+		}
+		if incoming != nil {
+			if raw, ok := incoming["service_port"]; ok {
+				port, valid := parsePortValue(raw)
+				if !valid {
+					return nil, errors.New("پورت سرویس مقصد سراب باید بین ۱ تا ۶۵۵۳۵ باشد")
+				}
+				cfg["service_port"] = port
+			}
+			if raw, ok := incoming["service_host"]; ok {
+				host := strings.TrimSpace(strVal(raw))
+				if host != "" {
+					if err := validate.Host(host); err != nil {
+						return nil, errors.New("آدرس سرویس مقصد سراب نامعتبر است")
+					}
+				}
+				cfg["service_host"] = host
+			}
+			if raw, ok := incoming["sarab_paths"]; ok {
+				paths, err := tunnel.ParseSarabPaths(strVal(raw))
+				if err != nil {
+					return nil, err
+				}
+				if len(paths) == 0 {
+					delete(cfg, "sarab_paths")
+				} else {
+					cfg["sarab_paths"] = strings.Join(paths, ", ")
+				}
+			}
+		}
+		return cfg, nil
 	default:
 		return nil, nil
 	}
+}
+
+func cfgInt64(v any) (int64, bool) {
+	switch x := v.(type) {
+	case int64:
+		return x, x > 0
+	case int:
+		return int64(x), x > 0
+	case float64:
+		return int64(x), x > 0
+	case string:
+		n, err := strconv.ParseInt(strings.TrimSpace(x), 10, 64)
+		return n, err == nil && n > 0
+	}
+	return 0, false
+}
+
+func parsePortValue(v any) (int, bool) {
+	switch x := v.(type) {
+	case float64:
+		if x < 1 || x > 65535 || x != float64(int(x)) {
+			return 0, false
+		}
+		return int(x), true
+	case int:
+		if x < 1 || x > 65535 {
+			return 0, false
+		}
+		return x, true
+	case string:
+		n, err := strconv.Atoi(strings.TrimSpace(x))
+		if err != nil || n < 1 || n > 65535 {
+			return 0, false
+		}
+		return n, true
+	}
+	return 0, false
 }
 
 func parseBoolValue(v any) (bool, bool) {
@@ -692,6 +776,17 @@ func (s *Server) prepareTunnel(base model.Tunnel, in tunnelInput, creating bool)
 			}
 		}
 	}
+	// Sarab's node listener binds 0.0.0.0:<target_port> on the foreign server.
+	if t.Engine == string(model.EngineSarab) {
+		if agentPort := urlPortOrDefault(node.AgentURL); agentPort != 0 && agentPort == t.TargetPort {
+			return t, fmt.Errorf("پورت ورودی سراب %d با پورت عامل نود (%d) تداخل دارد؛ پورت دیگری انتخاب کنید", t.TargetPort, agentPort)
+		}
+		for _, o := range siblings {
+			if o.Engine == string(model.EngineSarab) && s.sameGREEndpoints(o, t) && o.TargetPort == t.TargetPort {
+				return t, fmt.Errorf("پورت ورودی سراب %d قبلاً توسط تونل «%s» روی همین سرور خارج استفاده شده است", t.TargetPort, o.Name)
+			}
+		}
+	}
 
 	if t.HubPublicIP == "" || creating {
 		if ip := strings.TrimSpace(settings.PublicIP); ip != "" {
@@ -884,6 +979,50 @@ func (s *Server) applyTunnelLocked(ctx context.Context, t model.Tunnel, node mod
 		return res
 	}
 
+	// 3x-ui auto-inbound fallback: when enabled, the matching inbound is found
+	// or created in 3x-ui and the node's own Xray process is skipped. If the
+	// 3x-ui panel is unreachable the tunnel falls back to the built-in Xray.
+	var xuiNote string
+	if t.Engine == model.EngineXray {
+		xst := settings.XUI
+		if xst.Enabled && xst.AutoCreate {
+			if !tunnel.XUIManaged(t) && node.ID != "" && node.AgentURL != "" {
+				// Free the foreign port if this tunnel was previously running its own Xray.
+				sctx, scancel := context.WithTimeout(ctx, 8*time.Second)
+				_ = s.nc.Stop(sctx, node, t.ID)
+				scancel()
+			}
+			updated, xres, xerr := s.ensureXUIForTunnel(ctx, t, xst)
+			if xerr != nil {
+				res.Warnings = append(res.Warnings, "ساخت/یافتن خودکار اینباند در 3x-ui ناموفق بود؛ Xray داخلی سرور خارج جایگزین شد: "+xerr.Error())
+				if cleared, ok := s.store.UpdateTunnel(t.ID, func(tt *model.Tunnel) {
+					if tt.EngineConfig == nil {
+						tt.EngineConfig = map[string]any{}
+					}
+					tt.EngineConfig["xui_managed"] = false
+					tt.EngineConfig["xui_last_error"] = xerr.Error()
+				}); ok {
+					t = cleared
+				} else {
+					if t.EngineConfig == nil {
+						t.EngineConfig = map[string]any{}
+					}
+					t.EngineConfig["xui_managed"] = false
+					t.EngineConfig["xui_last_error"] = xerr.Error()
+				}
+			} else {
+				t = updated
+				xuiNote = xres.Message
+			}
+			settings = s.store.Settings()
+			s.mgr.SetSettings(settings)
+			in = s.applyInputFor(t, node)
+		}
+		// A tunnel already managed by 3x-ui stays managed even when auto-create
+		// is temporarily switched off: turning it back into a local Xray process
+		// would double-bind the same port on the foreign server.
+	}
+
 	hubSt, hubErr := s.mgr.Apply(ctx, in)
 	res.Hub = &hubSt
 	if hubErr != nil {
@@ -994,6 +1133,9 @@ func (s *Server) applyTunnelLocked(ctx context.Context, t model.Tunnel, node mod
 		if portChangeNote != "" {
 			res.Message += "؛ " + portChangeNote
 		}
+	}
+	if xuiNote != "" && tunnel.XUIManaged(t) {
+		res.Message += "؛ " + xuiNote
 	}
 	s.saveTunnelStatus(t.ID, model.StatusRunning, res.Message, pickLatency(hubSt.LatencyMS, nodeSt.LatencyMS), hubSt.RXBytes, hubSt.TXBytes)
 	return res
