@@ -1,5 +1,5 @@
 export { useAuth, useRequireAuth, useRedirectIfAuthenticated } from './useAuth';
-export { 
+export {
   useFetch, useMutation,
   useNodes, useNode, useNodeHealth,
   useTunnels, useTunnel, useTunnelHealth, useTunnelEngines,
@@ -7,8 +7,7 @@ export {
   useSettings, useHubHealth, useAllHealth,
   useAutopilotConfig, useSwitchHistory, useDownloadConfig,
   usePlans, useCustomers, useCustomer, useCustomerTunnels,
-  useXUIInbounds, useTunnelEngines,
-  useAuditLog,
+  useXUIInbounds, useAuditLog,
   useCreateNode, useUpdateNode, useDeleteNode,
   useCreateTunnel, useUpdateTunnel, useDeleteTunnel,
   useStartTunnel, useStopTunnel, useRestartTunnel,
@@ -20,6 +19,5 @@ export {
   useCreateCustomer, useUpdateCustomer, useDeleteCustomer,
   useAddCustomerTunnel, useRenewCustomer, useBlockCustomer, useUnblockCustomer,
   useRunPathTest, useRunPathTestBetween,
-  useInstallViaSSH, useGenerateNodeToken,
-  useSyncWithXUI
+  useInstallViaSSH, useGenerateNodeToken, useXUI,
 } from './useData';

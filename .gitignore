@@ -1,5 +1,7 @@
 # Build outputs
 /dist/
+web/dist/
+web/node_modules/
 /speedvpntunell
 /speedvpntunell.exe
 *.exe

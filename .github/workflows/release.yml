@@ -41,6 +41,12 @@ jobs:
         run: npm run build
         working-directory: web
 
+      - name: Verify legacy panel assets intact
+        run: |
+          test -f internal/panel/static/app.js
+          test -f internal/panel/static/page-tunnels.js
+          test -f internal/panel/static/page-dashboard.js
+
       - name: Build binaries
         run: |
           VERSION=${GITHUB_REF_NAME#v}
@@ -74,9 +80,7 @@ jobs:
             -X speedvpntunell/internal/version.BuildTime=${BUILD_TIME} \
             -X speedvpntunell/internal/version.RepoSlug=behnammasoomi/speedvpntunell"
           
-          # Copy web static files to panel/static for embedding
-          cp -r web/src/../internal/panel/static/* internal/panel/static/ 2>/dev/null || true
-          # Actually build the Go binary with web assets embedded
+          # Build the Go binary with the existing embedded panel assets.
           for GOARCH in amd64 arm64; do
             CGO_ENABLED=0 GOOS=linux GOARCH=${GOARCH} go build \
               -trimpath -ldflags "-s -w ${LDFLAGS}" \
@@ -99,10 +103,3 @@ jobs:
             dist/speedvpntunell-linux-amd64
             dist/speedvpntunell-linux-arm64
             dist/SHA256SUMS
-
-      - name: Update latest release
-        if: github.ref_name != 'latest'
-        run: |
-          gh release edit v0.2.0 --latest=false || true
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}

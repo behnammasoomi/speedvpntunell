@@ -1,7 +1,7 @@
 import React, { useEffect, useState } from 'react';
-import { Routes, Route, Navigate, Outlet } from 'react-router-dom';
+import { Routes, Route, Navigate } from 'react-router-dom';
 import { message, notification } from 'antd';
-import { useAuth, useRequireAuth, useRedirectIfAuthenticated } from '@hooks/useAuth';
+import { useRequireAuth, useRedirectIfAuthenticated } from '@hooks/useAuth';
 import MainLayout from '@components/Layout/MainLayout';
 import Login from '@pages/Login';
 import Dashboard from '@pages/Dashboard';
@@ -14,7 +14,6 @@ import XUI from '@pages/XUI';
 import Customers from '@pages/Customers';
 import Profile from '@pages/Profile';
 import NotFound from '@pages/NotFound';
-import { wsClient } from '@services/api';
 import styles from './App.module.css';
 
 function PublicRoute({ children }: { children: React.ReactNode }) {
@@ -34,8 +33,6 @@ function PrivateRoute({ children }: { children: React.ReactNode }) {
 }
 
 function AppRoutes() {
-  const { isAuthenticated } = useAuth();
-  
   return (
     <Routes>
       <Route path="/login" element={<PublicRoute><Login /></PublicRoute>} />

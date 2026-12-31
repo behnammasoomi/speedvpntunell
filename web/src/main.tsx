@@ -1,17 +1,19 @@
-import React from 'react'
-import ReactDOM from 'react-dom/client'
-import { BrowserRouter } from 'react-router-dom'
-import { ConfigProvider, message } from 'antd'
-import { createRoot } from 'react-dom/client'
-import App from './App'
-import './index.css'
+import React from 'react';
+import { createRoot } from 'react-dom/client';
+import { BrowserRouter } from 'react-router-dom';
+import { ConfigProvider } from 'antd';
+import faIR from 'antd/es/locale/fa_IR';
+import App from './App';
+import './i18n';
+import './index.css';
 
-const root = createRoot(document.getElementById('root')!)
+const root = createRoot(document.getElementById('root')!);
 
 root.render(
   <React.StrictMode>
     <ConfigProvider
-      locale={{ ...(await import('antd/es/locale/fa_IR')).default }}
+      locale={faIR}
+      direction="rtl"
       theme={{
         token: {
           colorPrimary: '#1677ff',
@@ -37,13 +39,11 @@ root.render(
             rowHoverBg: '#f5f5f5',
           },
         },
-      }},
-      message={{ maxCount: 3, duration: 3, rtl: true }}
-    }
+      }}
     >
       <BrowserRouter>
         <App />
       </BrowserRouter>
     </ConfigProvider>
   </React.StrictMode>
-)
+);

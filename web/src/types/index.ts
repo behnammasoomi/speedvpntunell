@@ -202,6 +202,17 @@ export interface NodeHealth {
   metrics: Metrics;
 }
 
+export interface TunnelEngineInfo {
+  name: string;
+  label: string;
+  description: string;
+  requires_gre: boolean;
+  binary: string;
+  protocols: string[];
+  ready: boolean;
+  ready_note?: string;
+}
+
 export interface AutopilotConfig {
   enabled: boolean;
   check_interval_sec: number;

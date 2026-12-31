@@ -1,13 +1,23 @@
 import axios, { AxiosInstance, AxiosError, InternalAxiosRequestConfig } from 'axios';
-import type { 
-  Settings, Node, Tunnel, TunnelHealth, NodeHealth, 
+import type {
+  Settings, Node, Tunnel, TunnelHealth, NodeHealth,
   AutopilotConfig, CarrierSwitchEvent, ClusterConfig, ClusterNode,
   PathTestConfig, PathTestResultSummary, DownloadConfig,
   Plan, Customer, CustomerTunnel, XUIInbound, XUIClient,
   AuditEntry, ApplyRequest, SetupBundle, AgentStatus,
   APIResponse, PaginatedResponse, WebhookConfig, License,
-  Plan, Customer, CustomerTunnel
+  Metrics, EngineType, TunnelProtocol, ClusterStrategy, TunnelEngineInfo,
 } from '@types';
+
+export type {
+  Settings, Node, Tunnel, TunnelHealth, NodeHealth,
+  AutopilotConfig, CarrierSwitchEvent, ClusterConfig, ClusterNode,
+  PathTestConfig, PathTestResultSummary, DownloadConfig,
+  Plan, Customer, CustomerTunnel, XUIInbound, XUIClient,
+  AuditEntry, ApplyRequest, SetupBundle, AgentStatus,
+  APIResponse, PaginatedResponse, WebhookConfig, License,
+  Metrics, EngineType, TunnelProtocol, ClusterStrategy, TunnelEngineInfo,
+};
 
 const API_BASE = '/api';
 
@@ -208,17 +218,6 @@ export interface CreateTunnelRequest {
   engine_config?: Record<string, any>;
   auto_start?: boolean;
   auto_restart?: boolean;
-}
-
-export interface TunnelEngineInfo {
-  name: string;
-  label: string;
-  description: string;
-  requires_gre: boolean;
-  binary: string;
-  protocols: string[];
-  ready: boolean;
-  ready_note?: string;
 }
 
 export const tunnelsApi = {

@@ -29,7 +29,9 @@ export default defineConfig({
     },
   },
   build: {
-    outDir: '../internal/panel/static',
+    // Build into a dedicated directory so the legacy embedded panel assets in
+    // internal/panel/static are never overwritten.
+    outDir: 'dist',
     emptyOutDir: true,
     sourcemap: true,
     rollupOptions: {

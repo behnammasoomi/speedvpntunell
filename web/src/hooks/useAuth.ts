@@ -1,7 +1,7 @@
 import { useState, useEffect, useCallback } from 'react';
 import { useNavigate, useLocation } from 'react-router-dom';
 import { message } from 'antd';
-import { authApi, type LoginRequest, type LoginResponse } from '@services/api';
+import { authApi, type LoginRequest } from '@services/api';
 
 interface User {
   username: string;

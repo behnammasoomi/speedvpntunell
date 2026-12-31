@@ -3,12 +3,11 @@ import { message } from 'antd';
 import {
   nodesApi, tunnelsApi, clustersApi, settingsApi, healthApi,
   xuiApi, plansApi, customersApi, auditApi, pathTestApi,
-  type Node, type Tunnel, type ClusterConfig, type Settings,
-  type TunnelHealth, type NodeHealth, type AutopilotConfig,
-  type CarrierSwitchEvent, type ClusterNode, type PathTestResultSummary,
-  type Plan, type Customer, type CustomerTunnel, type XUIInbound,
-  type DownloadConfig, type Metrics
 } from '@services/api';
+import type {
+  ClusterConfig, Settings, AutopilotConfig, Plan, Customer,
+  CustomerTunnel, DownloadConfig, WebhookConfig, License
+} from '@types';
 
 // Generic data fetching hook
 export function useFetch<T>(
@@ -47,8 +46,13 @@ export function useFetch<T>(
   }, [fetcher, options]);
 
   useEffect(() => {
+    if (options?.immediate === false) {
+      setLoading(false);
+      return;
+    }
     execute();
     return () => abortRef.current?.abort();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, deps);
 
   const refetch = useCallback(() => {
@@ -459,12 +463,66 @@ export const useGenerateNodeToken = () => useMutation(
   { successMessage: 'توکن جدید ایجاد شد' }
 );
 
-export const useTestXUIConnection = () => useMutation(
-  (data: Parameters<typeof settingsApi.testXUIConnection>[0]) => settingsApi.testXUIConnection(data!),
-  { successMessage: 'اتصال به ۳x-ui برقرار است' }
+export const useUpdateTelegramSettings = () => useMutation(
+  (data: NonNullable<Settings['telegram_bot']>) => settingsApi.updateTelegramSettings(data),
+  { successMessage: 'تنظیمات تلگرام ذخیره شد' }
 );
 
-export const useSyncWithXUI = () => useMutation(
-  (id: string) => tunnelsApi.syncWithXUI(id),
-  { successMessage: 'همگام‌سازی با ۳x-ui انجام شد' }
+export const useTestTelegram = () => useMutation(
+  (chatId: number) => settingsApi.testTelegram(chatId),
+  { successMessage: 'پیام تست تلگرام ارسال شد' }
 );
+
+export const useUpdateWebhookSettings = () => useMutation(
+  (data: WebhookConfig) => settingsApi.updateWebhookSettings(data),
+  { successMessage: 'تنظیمات وب‌هوک ذخیره شد' }
+);
+
+export const useTestWebhook = () => useMutation<void, void>(
+  () => settingsApi.testWebhook(),
+  { successMessage: 'تست وب‌هوک انجام شد' }
+);
+
+export const useUpdateLicense = () => useMutation(
+  (key: string) => settingsApi.updateLicense(key),
+  { successMessage: 'لایسنس بروزرسانی شد' }
+);
+
+export const useXUI = () => {
+  const createInbound = useMutation(
+    (data: Parameters<typeof xuiApi.createInbound>[0]) => xuiApi.createInbound(data),
+    { successMessage: 'اینباند ایجاد شد' }
+  );
+  const updateInbound = useMutation(
+    ({ id, data }: { id: number; data: Parameters<typeof xuiApi.updateInbound>[1] }) => xuiApi.updateInbound(id, data),
+    { successMessage: 'اینباند بروزرسانی شد' }
+  );
+  const deleteInbound = useMutation(
+    (id: number) => xuiApi.deleteInbound(id),
+    { successMessage: 'اینباند حذف شد' }
+  );
+  const addClient = useMutation(
+    ({ inboundId, data }: { inboundId: number; data: Parameters<typeof xuiApi.addClient>[1] }) => xuiApi.addClient(inboundId, data),
+    { successMessage: 'کلاینت اضافه شد' }
+  );
+  const updateClient = useMutation(
+    ({ inboundId, clientId, data }: { inboundId: number; clientId: string; data: Parameters<typeof xuiApi.updateClient>[2] }) =>
+      xuiApi.updateClient(inboundId, clientId, data),
+    { successMessage: 'کلاینت بروزرسانی شد' }
+  );
+  const deleteClient = useMutation(
+    ({ inboundId, clientId }: { inboundId: number; clientId: string }) => xuiApi.deleteClient(inboundId, clientId),
+    { successMessage: 'کلاینت حذف شد' }
+  );
+  return {
+    createInbound: createInbound.execute,
+    updateInbound: updateInbound.execute,
+    deleteInbound: deleteInbound.execute,
+    addClient: addClient.execute,
+    updateClient: updateClient.execute,
+    deleteClient: deleteClient.execute,
+  };
+};
+
+// Keep the License type imported for consumers relying on inferred hook types.
+export type { License };

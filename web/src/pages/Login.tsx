@@ -1,9 +1,8 @@
 import React, { useState } from 'react';
-import { Form, Input, Button, Card, Alert, message, Checkbox } from 'antd';
+import { Form, Input, Button, Card, Alert } from 'antd';
 import { LockOutlined, UserOutlined, LoadingOutlined, EyeOutlined, EyeInvisibleOutlined } from '@ant-design/icons';
 import { useNavigate, useLocation } from 'react-router-dom';
 import { useAuth } from '@hooks/useAuth';
-import { useTranslation } from 'react-i18next';
 import styles from './Login.module.css';
 
 const Login: React.FC = () => {
@@ -16,7 +15,6 @@ const Login: React.FC = () => {
   const { login } = useAuth();
   const navigate = useNavigate();
   const location = useLocation();
-  const { t } = useTranslation();
   
   const from = location.state?.from?.pathname || '/';
 

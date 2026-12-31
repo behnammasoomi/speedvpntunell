@@ -1,133 +1,520 @@
-import React, { useState, useEffect } from 'react';
-import { 
-  Card, Form, Input, InputNumber, Select, Switch, Button, 
-  Space, Tag, Spin, Modal, Alert, Divider, Tabs, Steps,
-  Steps, List, Avatar, Badge, Popconfirm, Tooltip,
-  Upload, Progress, Collapse, Descriptions, Grid, Row, Col
+import React, { useEffect, useState } from 'react';
+import {
+  Card, Form, Input, InputNumber, Select, Switch, Button, Space, Tag, Spin,
+  Alert, Divider, Tabs, List, Upload, Checkbox, Descriptions, message,
 } from 'antd';
 import {
-  SettingOutlined, UserOutlined, LockOutlined, MobileOutlined,
-  QrcodeOutlined, SaveOutlined, EditOutlined, ReloadOutlined,
-  DeleteOutlined, EyeOutlined, EyeInvisibleOutlined,
-  DownloadOutlined, UploadOutlined, KeyOutlined,
-  BellOutlined, MailOutlined, GlobalOutlined,
-  CodeOutlined, ShieldOutlined, CloudOutlined,
-  LinkOutlined, DatabaseOutlined, SafetyOutlined,
-  GithubOutlined
+  SettingOutlined, LockOutlined, MobileOutlined, SaveOutlined,
+  ReloadOutlined, DownloadOutlined, UploadOutlined, KeyOutlined,
+  SafetyOutlined, CodeOutlined, DatabaseOutlined,
+  GlobalOutlined, MailOutlined,
 } from '@ant-design/icons';
-import { useTranslation } from 'react-i18next';
-import { 
-  useSettings, useUpdateSettings, useUpdateXUISettings, 
-  useTestXUIConnection, useUpdateTelegramSettings, useTestTelegram,
-  useUpdateWebhookSettings, useTestWebhook, useUpdateLicense
-} from '@hooks/useData';
-import { type Settings, type XUISettings, type TelegramBotConfig, type WebhookConfig, type License } from '@types';
+import { useSettings, useUpdateSettings, useUpdateXUISettings, useTestXUIConnection, useUpdateTelegramSettings, useTestTelegram, useUpdateWebhookSettings, useTestWebhook } from '@hooks/useData';
+import { authApi, settingsApi } from '@services/api';
+import { useAuth } from '@hooks/useAuth';
 import styles from './Settings.module.css';
 
-const { Item } = Menu;
-const { TabPane } = Tabs;
-const { Step } = Steps;
-const { Panel } = Collapse;
-const { Item: DescriptionsItem } = Descriptions;
 const { Dragger } = Upload;
 
 const SettingsPage: React.FC = () => {
-  const { t } = useTranslation();
   const [activeTab, setActiveTab] = useState('general');
   const [form] = Form.useForm();
   const [xuiForm] = Form.useForm();
   const [telegramForm] = Form.useForm();
   const [webhookForm] = Form.useForm();
-  const [licenseModalVisible, setLicenseModalVisible] = useState(false);
-  const [licenseForm] = Form.useForm();
-  const [backupPassword, setBackupPassword] = useState('');
-  const [restoreFile, setRestoreFile] = useState<File | null>(null);
+  const [passwordForm] = Form.useForm();
+  const [backupForm] = Form.useForm();
+  const [restoreForm] = Form.useForm();
   const [testing, setTesting] = useState<string | null>(null);
-  
-  const { settings, loading, refetch } = useSettings();
-  const [updateSettings] = useUpdateSettings();
-  const [updateXUISettings] = useUpdateXUISettings();
-  const [testXUI] = useTestXUIConnection();
-  const [updateTelegramSettings] = useUpdateTelegramSettings();
-  const [testTelegram] = useTestTelegram();
-  const [updateWebhookSettings] = useUpdateWebhookSettings();
-  const [testWebhook] = useTestWebhook;
-  const [updateLicense] = useUpdateLicense;
+  const [saving, setSaving] = useState<string | null>(null);
+  const [backups, setBackups] = useState<string[]>([]);
+  const [restoreFile, setRestoreFile] = useState<File | null>(null);
 
-  const tabs = [
-    { key: 'general', label: 'عمومی', icon: <SettingOutlined /> },
-    { key: 'xui', label: '۳x-ui', icon: <CodeOutlined /> },
-    { key: 'telegram', label: 'تلگرام', icon: <MailOutlined /> },
-    { key: 'webhook', label: 'وب‌هوک', icon: <GlobalOutlined /> },
-    { key: 'security', label: 'امنیت', icon: <ShieldOutlined /> },
-    { key: 'license', label: 'لایسنس', icon: <KeyOutlined /> },
-    { key: 'backup', label: 'بکاپ', icon: <DatabaseOutlined /> },
-    { key: 'advanced', label: 'پیشرفته', icon: <SafetyOutlined /> },
-  ];
+  const { settings, loading, refetch } = useSettings();
+  const { execute: updateSettings } = useUpdateSettings();
+  const { execute: updateXUISettings } = useUpdateXUISettings();
+  const { execute: testXUI } = useTestXUIConnection();
+  const { execute: updateTelegramSettings } = useUpdateTelegramSettings();
+  const { execute: testTelegram } = useTestTelegram();
+  const { execute: updateWebhookSettings } = useUpdateWebhookSettings();
+  const { execute: testWebhook } = useTestWebhook();
+  const { changePassword } = useAuth();
+
+  useEffect(() => {
+    if (!settings) return;
+    form.setFieldsValue({
+      panel_port: settings.panel_port,
+      panel_path: settings.panel_path,
+      listen_addr: settings.listen_addr,
+      agent_port: settings.agent_port,
+      public_ip: settings.public_ip,
+      dry_run: settings.dry_run,
+      frps_binary: settings.frps_binary,
+      frpc_binary: settings.frpc_binary,
+      xray_binary: settings.xray_binary,
+      backhaul_binary: settings.backhaul_binary,
+    });
+    const xui = settings.xui_settings;
+    xuiForm.setFieldsValue({
+      enabled: xui?.enabled ?? false,
+      url: xui?.url ?? '',
+      username: xui?.username ?? '',
+      password: xui?.password ?? '',
+      web_base_path: xui?.web_base_path ?? '/',
+      inbound_id: xui?.inbound_id ?? undefined,
+      protocol: xui?.protocol ?? 'vless',
+    });
+    const tg = settings.telegram_bot;
+    telegramForm.setFieldsValue({
+      enabled: tg?.enabled ?? false,
+      token: tg?.token ?? '',
+      chat_id: tg?.chat_id ?? undefined,
+      admin_ids: tg?.admin_ids?.length ? tg.admin_ids.join(',') : '',
+      webhook_url: tg?.webhook_url ?? '',
+    });
+    const wh = settings.webhook_config;
+    webhookForm.setFieldsValue({
+      enabled: wh?.enabled ?? false,
+      url: wh?.url ?? '',
+      secret: wh?.secret ?? '',
+      timeout_sec: wh?.timeout_sec ?? 10,
+      retries: wh?.retries ?? 3,
+      events: wh?.events ?? [],
+    });
+  }, [settings, form, xuiForm, telegramForm, webhookForm]);
+
+  useEffect(() => {
+    if (activeTab === 'backup') {
+      settingsApi.listBackups()
+        .then(res => setBackups(res.data.data || []))
+        .catch(() => undefined);
+    }
+  }, [activeTab]);
+
+  const runWith = async (key: string, fn: () => Promise<void>) => {
+    setSaving(key);
+    try {
+      await fn();
+      refetch();
+    } catch {
+      // error already shown by mutation hook / interceptor
+    } finally {
+      setSaving(null);
+    }
+  };
 
   const onGeneralSubmit = async (values: any) => {
-    try {
+    await runWith('general', async () => {
       await updateSettings(values);
-    } catch (e) {}
+    });
   };
 
   const onXUISubmit = async (values: any) => {
-    try {
+    await runWith('xui', async () => {
       await updateXUISettings(values);
-    } catch (e) {}
+    });
   };
 
   const onTelegramSubmit = async (values: any) => {
-    try {
-      await updateTelegramSettings(values);
-    } catch (e) {}
+    const adminIds = typeof values.admin_ids === 'string'
+      ? values.admin_ids.split(',').map((s: string) => Number(s.trim())).filter((n: number) => Number.isFinite(n) && n > 0)
+      : [];
+    await runWith('telegram', async () => {
+      await updateTelegramSettings({
+        enabled: values.enabled,
+        token: values.token,
+        chat_id: Number(values.chat_id),
+        admin_ids: adminIds,
+        webhook_url: values.webhook_url || '',
+      });
+    });
   };
 
   const onWebhookSubmit = async (values: any) => {
-    try {
-      await updateWebhookSettings(values);
-    } catch (e) {}
+    await runWith('webhook', async () => {
+      await updateWebhookSettings({
+        enabled: values.enabled,
+        url: values.url,
+        secret: values.secret,
+        events: values.events || [],
+        timeout_sec: Number(values.timeout_sec ?? 10),
+        retries: Number(values.retries ?? 3),
+      });
+    });
   };
 
   const handleTestXUI = async () => {
-    setTesting('xui');
     try {
-      await testXUI(settings.xui_settings || {} as any);
-    } catch (e) {}
-    finally {
+      const values = await xuiForm.validateFields();
+      setTesting('xui');
+      await testXUI(values);
+    } catch {
+      // validation or request error
+    } finally {
       setTesting(null);
     }
   };
 
   const handleTestTelegram = async () => {
-    setTesting('telegram');
     try {
-      await testTelegram(settings.telegram_bot?.chat_id || 0);
-    } catch (e) {}
-    finally {
+      const chatId = Number(telegramForm.getFieldValue('chat_id') || 0);
+      if (!chatId) {
+        message.warning('ابتدا چت آیدی را وارد کنید');
+        return;
+      }
+      setTesting('telegram');
+      await testTelegram(chatId);
+    } catch {
+      // handled
+    } finally {
       setTesting(null);
     }
   };
 
   const handleTestWebhook = async () => {
-    setTesting('webhook');
     try {
+      setTesting('webhook');
       await testWebhook();
-    } catch (e) {}
-    finally {
+    } catch {
+      // handled
+    } finally {
       setTesting(null);
     }
   };
 
-  const handleLicenseSubmit = async (values: any) => {
-    try {
-      await updateLicense(values.key);
-      setLicenseModalVisible(false);
-      refetch();
-    } catch (e) {}
+  const onChangePassword = async (values: any) => {
+    if (values.new_password !== values.confirm_password) {
+      message.error('رمزهای جدید یکسان نیستند');
+      return;
+    }
+    const ok = await changePassword(values.old_password, values.new_password);
+    if (ok) {
+      passwordForm.resetFields();
+    }
   };
 
-  if (loading) return <Spin size="large" tip="در حال بارگذاری تنظیمات..." />;
+  const handleBackup = async (values: any) => {
+    try {
+      setSaving('backup');
+      const res = await settingsApi.backup(values.password);
+      message.success(`بکاپ ساخته شد: ${res.data.data?.file || ''}`);
+      backupForm.resetFields();
+      const list = await settingsApi.listBackups();
+      setBackups(list.data.data || []);
+    } catch (e: any) {
+      message.error(e.response?.data?.message || e.message || 'خطا در ساخت بکاپ');
+    } finally {
+      setSaving(null);
+    }
+  };
+
+  const handleRestore = async (values: any) => {
+    try {
+      setSaving('restore');
+      await settingsApi.restore(values.file, values.password);
+      message.success('بکاپ بازیابی شد');
+      restoreForm.resetFields();
+      setRestoreFile(null);
+    } catch (e: any) {
+      message.error(e.response?.data?.message || e.message || 'خطا در بازیابی بکاپ');
+    } finally {
+      setSaving(null);
+    }
+  };
+
+  if (loading || !settings) {
+    return (
+      <div style={{ padding: 48, textAlign: 'center' }}>
+        <Spin size="large" tip="در حال بارگذاری تنظیمات..." />
+      </div>
+    );
+  }
+
+  const tabs = [
+    {
+      key: 'general',
+      label: <span><SettingOutlined /> عمومی</span>,
+      children: (
+        <Form form={form} layout="vertical" onFinish={onGeneralSubmit} style={{ maxWidth: 720 }}>
+          <Alert message="تنظیمات پایه پنل" type="info" style={{ marginBottom: 24 }} />
+          <Form.Item name="panel_port" label="پورت پنل" rules={[{ required: true }]}>
+            <InputNumber min={1} max={65535} style={{ width: 200 }} />
+          </Form.Item>
+          <Form.Item name="panel_path" label="مسیر پنل" rules={[{ required: true }]}>
+            <Input placeholder="panel" style={{ width: 300 }} />
+          </Form.Item>
+          <Form.Item name="listen_addr" label="آدرس شنود">
+            <Input placeholder="0.0.0.0" style={{ width: 300 }} />
+          </Form.Item>
+          <Form.Item name="agent_port" label="پورت ایجنت">
+            <InputNumber min={1} max={65535} style={{ width: 200 }} />
+          </Form.Item>
+          <Form.Item name="public_ip" label="IP عمومی سرور ایران">
+            <Input placeholder="185.100.200.50" style={{ width: 300 }} />
+          </Form.Item>
+          <Divider style={{ margin: '24px 0' }} />
+          <Form.Item name="dry_run" valuePropName="checked">
+            <Switch checkedChildren="حالت شبیه‌سازی (Dry-run)" unCheckedChildren="اجرای واقعی" />
+          </Form.Item>
+          <Form.Item name="frps_binary" label="مسیر باینری FRPS">
+            <Input placeholder="/usr/local/bin/frps" style={{ width: '100%' }} />
+          </Form.Item>
+          <Form.Item name="frpc_binary" label="مسیر باینری FRPC">
+            <Input placeholder="/usr/local/bin/frpc" style={{ width: '100%' }} />
+          </Form.Item>
+          <Form.Item name="xray_binary" label="مسیر باینری Xray">
+            <Input placeholder="/usr/local/bin/xray" style={{ width: '100%' }} />
+          </Form.Item>
+          <Form.Item name="backhaul_binary" label="مسیر باینری Backhaul">
+            <Input placeholder="/usr/local/bin/backhaul" style={{ width: '100%' }} />
+          </Form.Item>
+          <Button type="primary" htmlType="submit" icon={<SaveOutlined />} loading={saving === 'general'}>
+            ذخیره تنظیمات
+          </Button>
+        </Form>
+      ),
+    },
+    {
+      key: 'xui',
+      label: <span><CodeOutlined /> ۳x-ui</span>,
+      children: (
+        <Form form={xuiForm} layout="vertical" onFinish={onXUISubmit} style={{ maxWidth: 720 }}>
+          <Alert message="تنظیمات اتصال به پنل ۳x-ui برای ساخت خودکار اینباند و کلاینت" type="info" style={{ marginBottom: 24 }} />
+          <Form.Item name="enabled" valuePropName="checked">
+            <Switch checkedChildren="فعال" unCheckedChildren="غیرفعال" />
+          </Form.Item>
+          <Form.Item name="url" label="آدرس پنل" rules={[{ required: true }]}>
+            <Input placeholder="https://panel.example.com:2052/secret/" style={{ width: '100%' }} />
+          </Form.Item>
+          <Form.Item name="username" label="نام کاربری" rules={[{ required: true }]}>
+            <Input placeholder="admin" style={{ width: '100%' }} />
+          </Form.Item>
+          <Form.Item name="password" label="رمز عبور" rules={[{ required: true }]}>
+            <Input.Password style={{ width: '100%' }} />
+          </Form.Item>
+          <Form.Item name="web_base_path" label="مسیر پایه وب" rules={[{ required: true }]}>
+            <Input placeholder="/secret/" style={{ width: '100%' }} />
+          </Form.Item>
+          <Form.Item name="inbound_id" label="ID اینباند پیش‌فرض">
+            <InputNumber min={1} style={{ width: 200 }} />
+          </Form.Item>
+          <Form.Item name="protocol" label="پروتکل پیش‌فرض" initialValue="vless">
+            <Select style={{ width: '100%' }}>
+              <Select.Option value="vless">VLESS</Select.Option>
+              <Select.Option value="vmess">VMess</Select.Option>
+              <Select.Option value="trojan">Trojan</Select.Option>
+              <Select.Option value="shadowsocks">Shadowsocks</Select.Option>
+            </Select>
+          </Form.Item>
+          <Space>
+            <Button icon={<ReloadOutlined />} loading={testing === 'xui'} onClick={handleTestXUI}>
+              تست اتصال
+            </Button>
+            <Button type="primary" htmlType="submit" icon={<SaveOutlined />} loading={saving === 'xui'}>
+              ذخیره تنظیمات
+            </Button>
+          </Space>
+        </Form>
+      ),
+    },
+    {
+      key: 'telegram',
+      label: <span><MailOutlined /> تلگرام</span>,
+      children: (
+        <Form form={telegramForm} layout="vertical" onFinish={onTelegramSubmit} style={{ maxWidth: 720 }}>
+          <Alert message="ربات تلگرام برای اعلان‌ها و کنترل از راه دور" type="info" style={{ marginBottom: 24 }} />
+          <Form.Item name="enabled" valuePropName="checked">
+            <Switch checkedChildren="فعال" unCheckedChildren="غیرفعال" />
+          </Form.Item>
+          <Form.Item name="token" label="توکن ربات" rules={[{ required: true }]}>
+            <Input.Password placeholder="توکن ربات تلگرام" style={{ width: '100%' }} />
+          </Form.Item>
+          <Form.Item name="chat_id" label="چت آیدی ادمین" rules={[{ required: true }]}>
+            <InputNumber style={{ width: '100%' }} />
+          </Form.Item>
+          <Form.Item name="admin_ids" label="آیدی‌های ادمین (با کاما جدا شود)">
+            <Input placeholder="123456789,987654321" style={{ width: '100%' }} />
+          </Form.Item>
+          <Form.Item name="webhook_url" label="آدرس وب‌هوک (اختیاری)">
+            <Input placeholder="https://yourdomain.com/telegram-webhook" style={{ width: '100%' }} />
+          </Form.Item>
+          <Space>
+            <Button icon={<ReloadOutlined />} loading={testing === 'telegram'} onClick={handleTestTelegram}>
+              تست ربات
+            </Button>
+            <Button type="primary" htmlType="submit" icon={<SaveOutlined />} loading={saving === 'telegram'}>
+              ذخیره تنظیمات
+            </Button>
+          </Space>
+        </Form>
+      ),
+    },
+    {
+      key: 'webhook',
+      label: <span><GlobalOutlined /> وب‌هوک</span>,
+      children: (
+        <Form form={webhookForm} layout="vertical" onFinish={onWebhookSubmit} style={{ maxWidth: 720 }}>
+          <Alert message="وب‌هوک‌ها برای دریافت رویدادها در سیستم‌های خارجی" type="info" style={{ marginBottom: 24 }} />
+          <Form.Item name="enabled" valuePropName="checked">
+            <Switch checkedChildren="فعال" unCheckedChildren="غیرفعال" />
+          </Form.Item>
+          <Form.Item name="url" label="آدرس وب‌هوک" rules={[{ required: true }]}>
+            <Input placeholder="https://yourdomain.com/webhook" style={{ width: '100%' }} />
+          </Form.Item>
+          <Form.Item name="secret" label="کلید مخفی (HMAC)" rules={[{ required: true }]}>
+            <Input.Password placeholder="کلید مخفی برای امضای درخواست‌ها" style={{ width: '100%' }} />
+          </Form.Item>
+          <Form.Item name="timeout_sec" label="تایم‌اوت (ثانیه)" initialValue={10}>
+            <InputNumber min={5} max={60} style={{ width: 200 }} />
+          </Form.Item>
+          <Form.Item name="retries" label="تعداد تلاش مجدد" initialValue={3}>
+            <InputNumber min={0} max={10} style={{ width: 200 }} />
+          </Form.Item>
+          <Form.Item name="events" label="رویدادها">
+            <Checkbox.Group
+              options={[
+                { label: 'تغییر وضعیت تونل', value: 'tunnel.status_change' },
+                { label: 'تغییر وضعیت سرور', value: 'node.status_change' },
+                { label: 'تغییر حامل', value: 'carrier.switch' },
+                { label: 'عملیات اتوپایلوت', value: 'autopilot.action' },
+                { label: 'ایجاد مشتری', value: 'customer.created' },
+                { label: 'انقضای مشتری', value: 'customer.expired' },
+                { label: 'محدودیت ترافیک', value: 'customer.traffic_limit' },
+                { label: 'بکاپ ایجاد شد', value: 'backup.created' },
+                { label: 'بکاپ بازیابی شد', value: 'backup.restored' },
+                { label: 'هشدار سلامت', value: 'health.alert' },
+              ]}
+            />
+          </Form.Item>
+          <Space>
+            <Button icon={<ReloadOutlined />} loading={testing === 'webhook'} onClick={handleTestWebhook}>
+              تست وب‌هوک
+            </Button>
+            <Button type="primary" htmlType="submit" icon={<SaveOutlined />} loading={saving === 'webhook'}>
+              ذخیره تنظیمات
+            </Button>
+          </Space>
+        </Form>
+      ),
+    },
+    {
+      key: 'security',
+      label: <span><SafetyOutlined /> امنیت</span>,
+      children: (
+        <Space direction="vertical" size="large" style={{ width: '100%', maxWidth: 720 }}>
+          <Card title={<span><MobileOutlined /> احراز هویت دو مرحله‌ای (2FA)</span>}>
+            <Space style={{ width: '100%', justifyContent: 'space-between' }}>
+              <div>
+                <h4 style={{ margin: 0 }}>TOTP (Google Authenticator, Authy, ...)</h4>
+                <p style={{ color: '#8c8c8c', margin: '4px 0 0' }}>کد یکبار مصرف برای ورود به پنل</p>
+              </div>
+              <Button
+                type="primary"
+                icon={<MobileOutlined />}
+                onClick={() => {
+                  authApi.setupTOTP()
+                    .then(() => message.info('برای فعال‌سازی کامل 2FA از بخش امنیت پنل استفاده کنید'))
+                    .catch(() => undefined);
+                }}
+              >
+                تنظیم 2FA
+              </Button>
+            </Space>
+          </Card>
+          <Card title={<span><LockOutlined /> تغییر رمز عبور</span>}>
+            <Form form={passwordForm} layout="vertical" onFinish={onChangePassword} style={{ maxWidth: 400 }}>
+              <Form.Item name="old_password" label="رمز فعلی" rules={[{ required: true }]}>
+                <Input.Password />
+              </Form.Item>
+              <Form.Item name="new_password" label="رمز جدید" rules={[{ required: true, min: 10 }]}>
+                <Input.Password />
+              </Form.Item>
+              <Form.Item name="confirm_password" label="تایید رمز جدید" rules={[{ required: true }]}>
+                <Input.Password />
+              </Form.Item>
+              <Button type="primary" htmlType="submit">تغییر رمز عبور</Button>
+            </Form>
+          </Card>
+        </Space>
+      ),
+    },
+    {
+      key: 'backup',
+      label: <span><DatabaseOutlined /> بکاپ</span>,
+      children: (
+        <Space direction="vertical" size="large" style={{ width: '100%', maxWidth: 720 }}>
+          <Card title={<span><DownloadOutlined /> بکاپ رمزنگاری شده</span>}>
+            <Form form={backupForm} layout="vertical" onFinish={handleBackup} style={{ maxWidth: 400 }}>
+              <Form.Item name="password" label="رمز عبور بکاپ" rules={[{ required: true, min: 10 }]}>
+                <Input.Password />
+              </Form.Item>
+              <Button type="primary" icon={<DownloadOutlined />} htmlType="submit" loading={saving === 'backup'}>
+                ایجاد بکاپ
+              </Button>
+            </Form>
+          </Card>
+          <Card title={<span><UploadOutlined /> بازیابی بکاپ</span>}>
+            <Dragger
+              beforeUpload={file => { setRestoreFile(file); return false; }}
+              onRemove={() => setRestoreFile(null)}
+              maxCount={1}
+            >
+              <p className="ant-upload-drag-icon"><UploadOutlined /></p>
+              <p className="ant-upload-text">فایل بکاپ را اینجا بکشید یا کلیک کنید</p>
+              <p className="ant-upload-hint">فایل .svpnbk رمزنگاری شده</p>
+            </Dragger>
+            {restoreFile && (
+              <Form form={restoreForm} layout="vertical" onFinish={handleRestore} style={{ maxWidth: 400, marginTop: 16 }}>
+                <Form.Item name="file" label="مسیر فایل روی سرور" rules={[{ required: true }]} initialValue={restoreFile.name}>
+                  <Input />
+                </Form.Item>
+                <Form.Item name="password" label="رمز عبور بکاپ" rules={[{ required: true }]}>
+                  <Input.Password />
+                </Form.Item>
+                <Button type="primary" icon={<UploadOutlined />} htmlType="submit" danger loading={saving === 'restore'}>
+                  بازیابی بکاپ
+                </Button>
+              </Form>
+            )}
+          </Card>
+          <Card title={<span><DatabaseOutlined /> بکاپ‌های موجود</span>}>
+            <List
+              dataSource={backups}
+              locale={{ emptyText: 'هیچ بکاپی یافت نشد' }}
+              renderItem={item => <List.Item>{item}</List.Item>}
+            />
+          </Card>
+        </Space>
+      ),
+    },
+    {
+      key: 'advanced',
+      label: <span><SafetyOutlined /> پیشرفته</span>,
+      children: (
+        <Space direction="vertical" size="large" style={{ width: '100%', maxWidth: 720 }}>
+          <Card title={<span><KeyOutlined /> لایسنس</span>}>
+            <Alert
+              type="success"
+              showIcon
+              message="نسخه کامل — بدون محدودیت"
+              description="تمام امکانات پنل (تونل‌ها، کلاسترها، اتوپایلوت، ۳x-ui و مشتریان) به‌صورت نامحدود و بدون نیاز به لایسنس فعال هستند."
+            />
+          </Card>
+          <Card title={<span><SafetyOutlined /> وضعیت فعلی</span>}>
+            <Descriptions column={1} size="small">
+              <Descriptions.Item label="نقش پنل">{settings.role}</Descriptions.Item>
+              <Descriptions.Item label="حالت Dry-run">
+                <Tag color={settings.dry_run ? 'warning' : 'success'}>{settings.dry_run ? 'فعال' : 'غیرفعال'}</Tag>
+              </Descriptions.Item>
+              <Descriptions.Item label="2FA">
+                <Tag color={settings.totp_enabled ? 'success' : 'default'}>{settings.totp_enabled ? 'فعال' : 'غیرفعال'}</Tag>
+              </Descriptions.Item>
+            </Descriptions>
+          </Card>
+        </Space>
+      ),
+    },
+  ];
 
   return (
     <div className={styles.settingsPage}>
@@ -135,353 +522,9 @@ const SettingsPage: React.FC = () => {
         <h1>تنظیمات</h1>
         <p style={{ color: '#8c8c8c', margin: '4px 0 0' }}>پیکربندی پنل، ادغام‌ها، امنیت و بکاپ</p>
       </div>
-
       <Card className={styles.settingsCard}>
-        <Tabs activeKey={activeTab} onChange={setActiveTab} tabBarExtraContent={<Space />}>
-          {/* General Tab */}
-          <TabPane tab="عمومی" key="general" icon={<SettingOutlined />}>
-            <Form form={form} layout="vertical" onFinish={form.validateFields().then(values => { /* submit */ })} style={{ maxWidth: 720 }}>
-              <Alert message="تنظیمات پایه پنل" type="info" style={{ marginBottom: 24 }} />
-              
-              <Form.Item name="panel_port" label="پورت پنل" rules={[{ required: true }]}>
-                <InputNumber min={1} max={65535} style={{ width: 200 }} />
-              </Form.Item>
-              
-              <Form.Item name="panel_path" label="مسیر پنل" rules={[{ required: true }]}>
-                <Input placeholder="panel" style={{ width: 300 }} />
-              </Form.Item>
-              
-              <Form.Item name="listen_addr" label="آدرس شنود">
-                <Input placeholder="0.0.0.0" style={{ width: 300 }} />
-              </Form.Item>
-              
-              <Form.Item name="agent_port" label="پورت ایجنت">
-                <InputNumber min={1} max={65535} style={{ width: 200 }} />
-              </Form.Item>
-              
-              <Form.Item name="public_ip" label="IP عمومی سرور ایران">
-                <Input placeholder="185.100.200.50" style={{ width: 300 }} />
-              </Form.Item>
-              
-              <Divider style={{ margin: '24px 0' }} />
-              
-              <Form.Item name="dry_run" valuePropName="checked">
-                <Switch checkedChildren="حالت شبیه‌سازی (Dry-run)" unCheckedChildren="اجرای واقعی" />
-              </Form.Item>
-              
-              <Form.Item name="frps_binary" label="مسیر باینری FRPS">
-                <Input placeholder="/usr/local/bin/frps" style={{ width: '100%' }} />
-              </Form.Item>
-              
-              <Form.Item name="frpc_binary" label="مسیر باینری FRPC">
-                <Input placeholder="/usr/local/bin/frpc" style={{ width: '100%' }} />
-              </Form.Item>
-              
-              <Form.Item name="xray_binary" label="مسیر باینری Xray">
-                <Input placeholder="/usr/local/bin/xray" style={{ width: '100%' }} />
-              </Form.Item>
-              
-              <Form.Item name="backhaul_binary" label="مسیر باینری Backhaul">
-                <Input placeholder="/usr/local/bin/backhaul" style={{ width: '100%' }} />
-              </Form.Item>
-            </Form>
-          </TabPane>
-
-          {/* 3x-ui Tab */}
-          <TabPane tab="۳x-ui" key="xui" icon={<CodeOutlined />}>
-            <Form form={xuiForm} layout="vertical" onFinish={xuiForm.validateFields().then(values => {/* submit */})} style={{ maxWidth: 720 }}>
-              <Alert message="تنظیمات اتصال به پنل ۳x-ui برای ساخت خودکار اینباند و کلاینت" type="info" style={{ marginBottom: 24 }} />
-              
-              <Form.Item name="enabled" valuePropName="checked">
-                <Switch checkedChildren="فعال" unCheckedChildren="غیرفعال" />
-              </Form.Item>
-              
-              <Form.Item name="url" label="آدرس پنل" rules={[{ required: true }]}>
-                <Input placeholder="https://panel.example.com:2052/secret/" style={{ width: '100%' }} />
-              </Form.Item>
-              
-              <Form.Item name="username" label="نام کاربری" rules={[{ required: true }]}>
-                <Input placeholder="admin" style={{ width: '100%' }} />
-              </Form.Item>
-              
-              <Form.Item name="password" label="رمز عبور" rules={[{ required: true }]}>
-                <Input.Password style={{ width: '100%' }} />
-              </Form.Item>
-              
-              <Form.Item name="web_base_path" label="مسیر پایه وب" rules={[{ required: true }]}>
-                <Input placeholder="/secret/" style={{ width: '100%' }} />
-              </Form.Item>
-              
-              <Form.Item name="inbound_id" label="ID اینباند پیش‌فرض">
-                <InputNumber min={1} style={{ width: 200 }} />
-              </Form.Item>
-              
-              <Form.Item name="protocol" label="پروتکل پیش‌فرض" initialValue="vless">
-                <Select style={{ width: '100%' }}>
-                  <Select.Option value="vless">VLESS</Select.Option>
-                  <Select.Option value="vmess">VMess</Select.Option>
-                  <Select.Option value="trojan">Trojan</Select.Option>
-                  <Select.Option value="shadowsocks">Shadowsocks</Select.Option>
-                </Select>
-              </Form.Item>
-              
-              <Space style={{ marginTop: 16 }}>
-                <Button type="primary" icon={<ReloadOutlined />} loading={testing === 'xui'} onClick={handleTestXUI}>
-                  تست اتصال
-                </Button>
-                <Button type="primary" htmlType="submit">
-                  <SaveOutlined /> ذخیره تنظیمات
-                </Button>
-              </Space>
-            </Form>
-          </TabPane>
-
-          {/* Telegram Tab */}
-          <TabPane tab="تلگرام" key="telegram" icon={<MailOutlined />}>
-            <Form form={telegramForm} layout="vertical" onFinish={telegramForm.validateFields().then(values => {/* submit */})} style={{ maxWidth: 720 }}>
-              <Alert message="ربات تلگرام برای اعلان‌ها، مدیریت اتوپایلوت و کنترل از راه دور" type="info" style={{ marginBottom: 24 }} />
-              
-              <Form.Item name="enabled" valuePropName="checked">
-                <Switch checkedChildren="فعال" unCheckedChildren="غیرفعال" />
-              </Form.Item>
-              
-              <Form.Item name="token" label="توکن ربات" rules={[{ required: true }]}>
-                <Input.Password placeholder="123456789:ABCdefGhIJKlmNoPQRsTUVwxyZ" style={{ width: '100%' }} />
-              </Form.Item>
-              
-              <Form.Item name="chat_id" label="چت آیدی ادمین" rules={[{ required: true }]}>
-                <InputNumber style={{ width: '100%' }} />
-              </Form.Item>
-              
-              <Form.Item name="admin_ids" label="آیدی‌های ادمین (کاما جدا شده)">
-                <Input placeholder="123456789,987654321" style={{ width: '100%' }} />
-              </Form.Item>
-              
-              <Form.Item name="webhook_url" label="آدرس وب‌هوک (اختیاری)">
-                <Input placeholder="https://yourdomain.com/telegram-webhook" style={{ width: '100%' }} />
-              </Form.Item>
-              
-              <Space style={{ marginTop: 16 }}>
-                <Button type="primary" icon={<ReloadOutlined />} loading={testing === 'telegram'} onClick={handleTestTelegram}>
-                  تست ربات
-                </Button>
-                <Button type="primary" htmlType="submit">
-                  <SaveOutlined /> ذخیره تنظیمات
-                </Button>
-              </Space>
-            </Form>
-          </TabPane>
-
-          {/* Webhook Tab */}
-          <TabPane tab="وب‌هوک" key="webhook" icon={<GlobalOutlined />}>
-            <Form form={webhookForm} layout="vertical" onFinish={webhookForm.validateFields().then(values => {/* submit */})} style={{ maxWidth: 720 }}>
-              <Alert message="وب‌هوک‌ها برای دریافت رویدادها در سیستم‌های خارجی" type="info" style={{ marginBottom: 24 }} />
-              
-              <Form.Item name="enabled" valuePropName="checked">
-                <Switch checkedChildren="فعال" unCheckedChildren="غیرفعال" />
-              </Form.Item>
-              
-              <Form.Item name="url" label="آدرس وب‌هوک" rules={[{ required: true }]}>
-                <Input placeholder="https://yourdomain.com/webhook" style={{ width: '100%' }} />
-              </Form.Item>
-              
-              <Form.Item name="secret" label="کلید مخفی (HMAC)" rules={[{ required: true }]}>
-                <Input.Password placeholder="کلید مخفی برای امضای درخواست‌ها" style={{ width: '100%' }} />
-              </Form.Item>
-              
-              <Form.Item name="timeout_sec" label="تایم‌اوت (ثانیه)" initialValue={10}>
-                <InputNumber min={5} max={60} style={{ width: 200 }} />
-              </Form.Item>
-              
-              <Form.Item name="retries" label="تعداد تلاش مجدد" initialValue={3}>
-                <InputNumber min={0} max={10} style={{ width: 200 }} />
-              </Form.Item>
-              
-              <Form.Item name="events" label="رویدادها" noStyle>
-                <Checkbox.Group options={[
-                  { label: 'تغییر وضعیت تونل', value: 'tunnel.status_change' },
-                  { label: 'تغییر وضعیت سرور', value: 'node.status_change' },
-                  { label: 'تغییر حامل', value: 'carrier.switch' },
-                  { label: 'عملیات اتوپایلوت', value: 'autopilot.action' },
-                  { label: 'ایجاد مشتری', value: 'customer.created' },
-                  { label: 'انقضای مشتری', value: 'customer.expired' },
-                  { label: 'محدودیت ترافیک', value: 'customer.traffic_limit' },
-                  { label: 'بکاپ ایجاد شد', value: 'backup.created' },
-                  { label: 'بکاپ بازیابی شد', value: 'backup.restored' },
-                  { label: 'انقضای لایسنس', value: 'license.expiring' },
-                  { label: 'هشدار سلامت', value: 'health.alert' },
-                ]} />
-              </Form.Item>
-              
-              <Space style={{ marginTop: 16 }}>
-                <Button type="primary" icon={<ReloadOutlined />} loading={testing === 'webhook'} onClick={handleTestWebhook}>
-                  تست وب‌هوک
-                </Button>
-                <Button type="primary" htmlType="submit">
-                  <SaveOutlined /> ذخیره تنظیمات
-                </Button>
-              </Space>
-            </Form>
-          </TabPane>
-
-          {/* Security Tab */}
-          <TabPane tab="امنیت" key="security" icon={<ShieldOutlined />}>
-            <Space direction="vertical" size="large" style={{ width: '100%', maxWidth: 720 }}>
-              <Card title="احراز هویت دو مرحله‌ای (\"2FA\")" icon={<MobileOutlined />}>
-                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 16 }}>
-                  <div>
-                    <h4>TOTP (Google Authenticator, Authy, ...)</h4>
-                    <p style={{ color: '#8c8c8c', margin: 4px 0 0 }}>کد یکبار مصرف برای ورود به پنل</p>
-                  </div>
-                  <Button type="primary" icon={<QrcodeOutlined />}>تنظیم 2FA</Button>
-                </div>
-              </Card>
-              
-              <Card title="تغییر رمز عبور" icon={<LockOutlined />}>
-                <Form layout="vertical" style={{ maxWidth: 400 }}>
-                  <Form.Item name="old_password" label="رمز فعلی" rules={[{ required: true }]}>
-                    <Input.Password />
-                  </Form.Item>
-                  <Form.Item name="new_password" label="رمز جدید" rules={[{ required: true, min: 10 }]}>
-                    <Input.Password />
-                  </Form.Item>
-                  <Form.Item name="confirm_password" label="تایید رمز جدید" rules={[{ required: true }, ({ getFieldValue }) => ({ validator: (_, value) => getFieldValue('new_password') === value ? Promise.resolve() : Promise.reject(new Error('رمزها совпадают')) })]}>
-                    <Input.Password />
-                  </Form.Item>
-                  <Button type="primary" htmlType="submit">تغییر رمز عبور</Button>
-                </Form>
-              </Card>
-              
-              <Card title="مدیریت نشست‌ها" icon={<SafetyOutlined />}>
-                <Button danger>خروج از تمام دستگاه‌ها</Button>
-              </Card>
-            </Space>
-          </TabPane>
-
-          {/* License Tab */}
-          <TabPane tab="لایسنس" key="license" icon={<KeyOutlined />}>
-            <Card style={{ maxWidth: 720 }}>
-              {settings.license?.is_valid ? (
-                <div>
-                  <Descriptions column={1} title="اطلاعات لایسنس">
-                    <DescriptionsItem label="نوع">{settings.license.type === 'pro' ? 'Pro' : settings.license.type === 'trial' ? 'Trial' : 'Free'}</DescriptionsItem>
-                    <DescriptionsItem label="صادر شده به">{settings.license.issued_to}</DescriptionsItem>
-                    <DescriptionsItem label="حداکثر تونل">{settings.license.max_tunnels === 0 ? 'نامحدود' : settings.license.max_tunnels}</DescriptionsItem>
-                    <DescriptionsItem label="حداکثر سرور">{settings.license.max_nodes === 0 ? 'نامحدود' : settings.license.max_nodes}</DescriptionsItem>
-                    <DescriptionsItem label="انقضا">{settings.license.expires_at ? new Date(settings.license.expires_at).toLocaleDateString('fa-IR') : 'مدت‌العمر'}</DescriptionsItem>
-                    <DescriptionsItem label="امکانات">
-                      <Space direction="vertical" size="small">
-                        {settings.license.features?.map((f, i) => <Tag key={i} color="blue">{f}</Tag>)}
-                      </Space>
-                    </DescriptionsItem>
-                  </Descriptions>
-                  {settings.license.type !== 'pro' && (
-                    <Button type="primary" icon={<KeyOutlined />} style={{ marginTop: 16 }} onClick={() => setLicenseModalVisible(true)}>
-                      ارتقا به Pro
-                    </Button>
-                  )}
-                </div>
-              ) : (
-                <div style={{ textAlign: 'center', padding: 48 }}>
-                  <KeyOutlined style={{ fontSize: 48, color: '#d9d9d9', marginBottom: 16 }} />
-                  <h3>لایسنس فعال نیست</h3>
-                  <p style={{ color: '#8c8c8c', margin: '8px 0 24px' }}>برای استفاده از امکانات Pro، لایسنس خود را وارد کنید</p>
-                  <Button type="primary" icon={<KeyOutlined />} onClick={() => setLicenseModalVisible(true)}>
-                    وارد کردن لایسنس
-                  </Button>
-                </div>
-              )}
-            </Card>
-          </TabPane>
-
-          {/* Backup Tab */}
-          <TabPane tab="بکاپ" key="backup" icon={<DatabaseOutlined />}>
-            <Space direction="vertical" size="large" style={{ width: '100%', maxWidth: 720 }}>
-              <Card title="بکاپ رمزنگاری شده" icon={<DownloadOutlined />}>
-                <Form layout="vertical" style={{ maxWidth: 400 }}>
-                  <Form.Item name="password" label="رمز عبور بکاپ" rules={[{ required: true, min: 10 }]}>
-                    <Input.Password />
-                  </Form.Item>
-                  <Button type="primary" icon={<DownloadOutlined />} htmlType="submit">
-                    ایجاد بکاپ
-                  </Button>
-                </Form>
-              </Card>
-              
-              <Card title="بازیابی بکاپ" icon={<UploadOutlined />}>
-                <Dragger onChange={({ fileList }) => setRestoreFile(fileList[0]?.originFileObj as File)}>
-                  <p className="ant-upload-drag-icon">
-                    <UploadOutlined />
-                  </p>
-                  <p className="ant-upload-text">فایل بکاپ را اینجا بکشید یا کلیک کنید</p>
-                  <p className="ant-upload-hint">فایل .svpnbk رمزنگاری شده</p>
-                </Dragger>
-                <Form layout="vertical" style={{ maxWidth: 400, marginTop: 16 }}>
-                  <Form.Item name="password" label="رمز عبور بکاپ" rules={[{ required: true }]}>
-                    <Input.Password />
-                  </Form.Item>
-                  <Button type="primary" icon={<UploadOutlined />} htmlType="submit" danger>
-                    بازیابی بکاپ
-                  </Button>
-                </Form>
-              </Card>
-              
-              <Card title="بکاپ‌های موجود" icon={<DatabaseOutlined />}>
-                <List
-                  dataSource={[]}
-                  renderItem={() => <List.Item>هیچ بکاپی یافت نشد</List.Item>}
-                />
-              </Card>
-            </Space>
-          </TabPane>
-
-          {/* Advanced Tab */}
-          <TabPane tab="پیشرفته" key="advanced" icon={<SafetyOutlined />}>
-            <Space direction="vertical" size="large" style={{ width: '100%', maxWidth: 720 }}>
-              <Card title="حالت Dry-run" icon={<SafetyOutlined />}>
-                <Switch checkedChildren="فعال (شبیه‌سازی)" unCheckedChildren="غیرفعال (اجرای واقعی)" defaultChecked={settings.dry_run} />
-                <p style={{ color: '#8c8c8c', marginTop: 8 }}>در حالت Dry-run، دستورات تونل اجرا نمی‌شوند و فقط شبیه‌سازی می‌شوند.</p>
-              </Card>
-              
-              <Card title="تنظیمات به‌روزرسانی" icon={<GithubOutlined />}>
-                <Form layout="vertical">
-                  <Form.Item name="update_channel" label="کانال آپدیت">
-                    <Select style={{ width: 200 }}>
-                      <Select.Option value="stable">Stable (پایدار)</Select.Option>
-                      <Select.Option value="dev">Dev (توسعه)</Select.Option>
-                    </Select>
-                  </Form.Item>
-                  <Button type="primary" htmlType="submit">بررسی آپدیت</Button>
-                </Form>
-              </Card>
-              
-              <Card title="بازنشانی پنل" icon={<DeleteOutlined />}>
-                <Alert message="این عمل تمام تنظیمات، تونل‌ها و سرورها را حذف می‌کند و قابل بازگشت نیست." type="error" />
-                <Button danger onClick={() => Modal.confirm({ title: 'تایید بازنشانی', content: 'آیا مطمئن هستید؟', onOk: () => {} })}>
-                  بازنشانی کامل پنل
-                </Button>
-              </Card>
-            </Space>
-          </TabPane>
-        </Tabs>
+        <Tabs activeKey={activeTab} onChange={setActiveTab} items={tabs} />
       </Card>
-
-      {/* License Modal */}
-      <Modal
-        title="وارد کردن لایسنس"
-        open={licenseModalVisible}
-        onOk={() => licenseForm.validateFields().then(handleLicenseSubmit).catch(() => {})}
-        onCancel={() => setLicenseModalVisible(false)}
-        confirmLoading={false}
-        width={520}
-      >
-        <Form form={licenseForm} layout="vertical">
-          <Alert message="لایسنس Pro امکانات اتوپایلوت، کلاستر، تلگرام، مشتری‌ها و دانلود مستقیم را باز می‌کند." type="info" />
-          <Form.Item name="key" label="کلید لایسنس" rules={[{ required: true }]}>
-            <Input.TextArea rows={6} placeholder="کلید لایسنس خود را اینجا پیست کنید" />
-          </Form.Item>
-        </Form>
-      </Modal>
     </div>
   );
 };
