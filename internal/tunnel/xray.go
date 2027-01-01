@@ -77,8 +77,11 @@ func (e *XrayEngine) Apply(ctx context.Context, env Env, in ApplyInput) (string,
 	}
 	if env.Role == model.RoleNode {
 		if XUIManaged(t) {
-			// The matching inbound was created/located in the x-ui / 3x-ui panel
-			// by the hub; the panel owns the Xray process on 0.0.0.0:<target_port>.
+			// The matching inbound is served by the x-ui / 3x-ui panel on the
+			// foreign server. Stop any leftover local Xray process from an
+			// earlier apply so it cannot keep the old port bound (which broke
+			// the hub relay target and direct download leg).
+			env.Procs.Stop(procKey(env, t.ID, "xray"))
 			return "Xray inbound managed by x-ui / 3x-ui on 0.0.0.0:" + strconv.Itoa(t.TargetPort), nil
 		}
 		bin, err := resolveBinary(env, env.Settings.XrayBinary, "xray")

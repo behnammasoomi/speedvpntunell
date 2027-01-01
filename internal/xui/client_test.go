@@ -6,6 +6,7 @@ import (
 	"crypto/rand"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -412,6 +413,78 @@ func TestEnsureInboundXHTTPClientHasNoFlowAndExistingClientUpdated(t *testing.T)
 	clients = parseInboundClients(fake.inbounds[res.InboundID].Settings)
 	if len(clients) != 1 || strField(clients[0], "id") != spec.ClientUUID {
 		t.Fatalf("client uuid was not updated in place: %+v", clients)
+	}
+}
+
+func TestEnsureInboundXHTTPDownloadHostAndRuntimeFromInbound(t *testing.T) {
+	fake, srv := newFakeXUI(t)
+	c, err := NewClient(srv.URL, "admin", "secret", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	spec := testSpec()
+	spec.XHTTP = true
+	spec.Path = "/edge"
+	spec.Host = "edge.example.com"
+	spec.Mode = "auto"
+	spec.PublicKey = "public-key-placeholder"
+	spec.DownloadAddr = "198.51.100.20"
+	spec.DownloadPort = 10443
+	spec.ExternalProxyDest = "203.0.113.10"
+	spec.ExternalProxyPort = 19443
+	spec.ExternalProxyRemark = "Iran"
+	res, err := c.EnsureInbound(ctx, spec)
+	if err != nil {
+		t.Fatalf("ensure: %v", err)
+	}
+	fake.mu.Lock()
+	stored := *fake.inbounds[res.InboundID]
+	fake.mu.Unlock()
+	var stream map[string]any
+	if err := json.Unmarshal([]byte(stored.StreamSettings), &stream); err != nil {
+		t.Fatalf("parse stream: %v", err)
+	}
+	xs, _ := stream["xhttpSettings"].(map[string]any)
+	if xs["host"] != "edge.example.com" || xs["path"] != "/edge" {
+		t.Fatalf("xhttpSettings host/path mismatch: %+v", xs)
+	}
+	dl, _ := xs["downloadSettings"].(map[string]any)
+	dlx, _ := dl["xhttpSettings"].(map[string]any)
+	if dlx["host"] != "edge.example.com" || dlx["path"] != "/edge" || dlx["mode"] != "auto" {
+		t.Fatalf("downloadSettings.xhttpSettings must carry the inbound host: %+v", dlx)
+	}
+	rt, err := RuntimeFromInbound(&stored)
+	if err != nil {
+		t.Fatalf("RuntimeFromInbound: %v", err)
+	}
+	if rt.Port != spec.Port || !rt.XHTTP || rt.Host != spec.Host || rt.Path != spec.Path || rt.Mode != spec.Mode {
+		t.Fatalf("runtime mismatch: %+v", rt)
+	}
+	if rt.PrivateKey != spec.PrivateKey || rt.PublicKey != spec.PublicKey || rt.ShortID != spec.ShortID || rt.SNI != spec.SNI || rt.Dest != spec.Dest {
+		t.Fatalf("runtime REALITY mismatch: %+v", rt)
+	}
+}
+
+func TestIsInboundPortConflictBroadMessages(t *testing.T) {
+	for _, msg := range []string{
+		"Create Failed: Port already exists: 10443",
+		"port 10443 (tcp) already used by inbound 2",
+		"listen tcp 0.0.0.0:10443: bind: address already in use",
+		"failed to listen on port 10443: address already in use",
+		"port 10443 is occupied by another service",
+	} {
+		if !isInboundPortConflict(errors.New(msg)) {
+			t.Errorf("expected port conflict for %q", msg)
+		}
+	}
+	for _, msg := range []string{"invalid credentials", "inbound not found", "permission denied"} {
+		if isInboundPortConflict(errors.New(msg)) {
+			t.Errorf("unexpected port conflict for %q", msg)
+		}
+	}
+	if isInboundPortConflict(nil) {
+		t.Error("nil error must not be a port conflict")
 	}
 }
 

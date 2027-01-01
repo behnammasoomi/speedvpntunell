@@ -12,6 +12,7 @@ import (
 	"testing"
 
 	"speedvpntunell/internal/model"
+	"speedvpntunell/internal/tunnel"
 	"speedvpntunell/internal/xui"
 )
 
@@ -1418,5 +1419,242 @@ func TestPanelXUITunnelAutoMovesBusyForeignPortToFreePort(t *testing.T) {
 	direct, _ := view["direct_link"].(string)
 	if !strings.Contains(direct, "203.0.113.10:19446") || !strings.Contains(direct, "198.51.100.20") || !strings.Contains(direct, "10444") {
 		t.Fatalf("direct link should carry the new foreign port and Iran endpoint: %q", direct)
+	}
+}
+
+func TestPanelXUIExistingInboundSelectionSyncsTunnelWithoutNewInbound(t *testing.T) {
+	fake, xuiSrv := newFakeXUIPanel(t)
+	fake.uniquePorts = true
+	fake.nextID = 3
+
+	priv1, pub1, err := tunnel.GenerateX25519KeyPair()
+	if err != nil {
+		t.Fatal(err)
+	}
+	priv2, pub2, err := tunnel.GenerateX25519KeyPair()
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Operator-created XHTTP + REALITY inbound in the panel.
+	fake.inbounds[1] = &model.XUIInbound{
+		ID: 1, Port: 18443, Protocol: "vless", Remark: "MyXHTTP", Tag: "manual-1", Listen: "0.0.0.0", Enable: true,
+		Settings:       `{"clients":[{"id":"aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa","email":"owner@xhttp","enable":true,"flow":""}],"decryption":"none","fallbacks":[]}`,
+		StreamSettings: fmt.Sprintf(`{"network":"xhttp","security":"reality","xhttpSettings":{"host":"cdn.example.com","path":"/myxhttp","mode":"auto"},"realitySettings":{"show":false,"target":"cdn.example.com:443","dest":"cdn.example.com:443","serverNames":["cdn.example.com"],"privateKey":%q,"shortIds":["abcd1234"],"settings":{"publicKey":%q,"fingerprint":"chrome","spiderX":"/"}}}`, priv1, pub1),
+	}
+	// Operator-created TCP + REALITY inbound in the panel.
+	fake.inbounds[2] = &model.XUIInbound{
+		ID: 2, Port: 18444, Protocol: "vless", Remark: "MyTCP", Tag: "manual-2", Listen: "0.0.0.0", Enable: true,
+		Settings:       `{"clients":[{"id":"bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb","email":"owner@tcp","enable":true,"flow":"xtls-rprx-vision"}],"decryption":"none","fallbacks":[]}`,
+		StreamSettings: fmt.Sprintf(`{"network":"tcp","security":"reality","realitySettings":{"show":false,"target":"tcp.example.com:443","dest":"tcp.example.com:443","serverNames":["tcp.example.com"],"privateKey":%q,"shortIds":["beef4321"],"settings":{"publicKey":%q,"fingerprint":"chrome","spiderX":"/"}}}`, priv2, pub2),
+	}
+
+	// The agent reports a different effective target_port; a tunnel bound to
+	// an x-ui inbound must never let the node hijack that port.
+	fakeAgent := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		if strings.HasSuffix(r.URL.Path, "/apply") {
+			var req model.ApplyRequest
+			_ = json.NewDecoder(r.Body).Decode(&req)
+			tp := req.Tunnel.TargetPort
+			if tunnel.XUIManaged(req.Tunnel) {
+				tp = 19999
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"status": map[string]any{
+					"id": req.Tunnel.ID, "engine": req.Tunnel.Engine, "active": true,
+					"status": model.StatusRunning, "message": "agent applied", "target_port": tp,
+				},
+			})
+			return
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{"ok": true})
+	}))
+	defer fakeAgent.Close()
+
+	p := newTestPanel(t, true)
+	expectStatus(t, "login", p.login(testAdminUser, testAdminPass, ""), http.StatusOK)
+	resp := p.request(http.MethodPost, "/panel/api/nodes", map[string]any{
+		"name": "Selected Node", "public_ip": "198.51.100.20", "agent_url": fakeAgent.URL,
+	})
+	expectStatus(t, "create node", resp, http.StatusCreated)
+	nodeID := resp.obj(t)["node"].(map[string]any)["id"].(string)
+
+	// Auto-create is deliberately OFF: explicit selection must still sync the
+	// tunnel to the chosen inbound, and never create another inbound.
+	resp = p.request(http.MethodPut, "/panel/api/xui/settings", map[string]any{
+		"url": xuiSrv.URL, "username": "admin", "password": "s3cret-pass",
+		"enabled": true, "auto_create": false,
+	})
+	expectStatus(t, "enable xui", resp, http.StatusOK)
+
+	// ---- Select existing XHTTP inbound with Direct Download ----
+	resp = p.request(http.MethodPost, "/panel/api/tunnels", map[string]any{
+		"name": "Selected XHTTP", "node_id": nodeID, "engine": "xray", "protocol": "tcp",
+		"auto_start": false, "enabled": true,
+		"engine_config": map[string]any{"inbound_id": 1, "direct_download": true},
+	})
+	expectStatus(t, "create xhttp selected tunnel", resp, http.StatusCreated)
+	tun := resp.obj(t)["tunnel"].(map[string]any)
+	tunID := tun["id"].(string)
+	tunCfg := tun["engine_config"].(map[string]any)
+	tunUUID := tunCfg["uuid"].(string)
+	if int(tunCfg["xui_inbound_id"].(float64)) != 1 || tunCfg["xui_inbound_selected"] != true {
+		t.Fatalf("selected inbound not persisted: %+v", tunCfg)
+	}
+	publicPort := int(tun["public_port"].(float64))
+	if publicPort < 1 || publicPort > 65535 {
+		t.Fatalf("public_port should be auto-allocated, got %d", publicPort)
+	}
+
+	resp = p.request(http.MethodPost, "/panel/api/tunnels/"+tunID+"/apply", nil)
+	expectStatus(t, "apply xhttp selected tunnel", resp, http.StatusOK)
+	out := resp.obj(t)
+	apply := out["apply"].(map[string]any)
+	if apply["ok"] != true {
+		t.Fatalf("apply failed: %+v", apply)
+	}
+	fake.mu.Lock()
+	createsAfterXHTTP := fake.creates
+	inboundCount := len(fake.inbounds)
+	inb1 := *fake.inbounds[1]
+	fake.mu.Unlock()
+	if createsAfterXHTTP != 0 || inboundCount != 2 {
+		t.Fatalf("selecting an existing inbound must not create one: creates=%d total=%d", createsAfterXHTTP, inboundCount)
+	}
+	clients := parseSettingsClients(t, inb1.Settings)
+	if len(clients) != 2 {
+		t.Fatalf("expected original + tunnel client in selected inbound: %+v", clients)
+	}
+	foundTunClient := false
+	for _, cl := range clients {
+		if cl["email"] == "svp-"+tunID {
+			foundTunClient = true
+			if cl["id"] != tunUUID || cl["flow"] != "" {
+				t.Fatalf("tunnel client mismatch: %+v", cl)
+			}
+		}
+	}
+	if !foundTunClient {
+		t.Fatalf("tunnel client missing from selected inbound: %+v", clients)
+	}
+	var stream1 map[string]any
+	if err := json.Unmarshal([]byte(inb1.StreamSettings), &stream1); err != nil {
+		t.Fatalf("parse selected xhttp stream: %v", err)
+	}
+	xs := stream1["xhttpSettings"].(map[string]any)
+	if xs["host"] != "cdn.example.com" || xs["path"] != "/myxhttp" || xs["mode"] != "auto" {
+		t.Fatalf("selected inbound XHTTP settings were not preserved: %+v", xs)
+	}
+	rs1 := stream1["realitySettings"].(map[string]any)
+	if rs1["privateKey"] != priv1 || fmt.Sprint(rs1["shortIds"]) != "[abcd1234]" {
+		t.Fatalf("selected inbound REALITY keys must be preserved: %+v", rs1)
+	}
+	dl := xs["downloadSettings"].(map[string]any)
+	if dl["address"] != "198.51.100.20" || int(dl["port"].(float64)) != 18443 {
+		t.Fatalf("downloadSettings mismatch: %+v", dl)
+	}
+	dlx := dl["xhttpSettings"].(map[string]any)
+	if dlx["host"] != "cdn.example.com" || dlx["path"] != "/myxhttp" {
+		t.Fatalf("downloadSettings xhttp host/path mismatch: %+v", dlx)
+	}
+	eps, _ := stream1["externalProxy"].([]any)
+	if len(eps) != 1 || eps[0].(map[string]any)["dest"] != "203.0.113.10" || int(eps[0].(map[string]any)["port"].(float64)) != publicPort {
+		t.Fatalf("externalProxy mismatch: %+v", stream1["externalProxy"])
+	}
+
+	view := out["tunnel"].(map[string]any)
+	if int(view["target_port"].(float64)) != 18443 {
+		t.Fatalf("target_port must adopt the selected inbound port 18443, got %v", view["target_port"])
+	}
+	if view["xui_managed"] != true || int(view["xui_inbound_id"].(float64)) != 1 {
+		t.Fatalf("tunnel should stay bound to inbound #1: %+v", view)
+	}
+	ec := view["engine_config"].(map[string]any)
+	if ec["private_key"] != priv1 || ec["public_key"] != pub1 || ec["server_name"] != "cdn.example.com" ||
+		ec["short_id"] != "abcd1234" || ec["xui_domain"] != "cdn.example.com" || ec["xhttp"] != true || ec["direct_download"] != true {
+		t.Fatalf("tunnel did not adopt selected inbound settings: %+v", ec)
+	}
+	directLink, _ := view["client_link"].(string)
+	spareLink, _ := view["spare_link"].(string)
+	if !strings.Contains(directLink, "type=xhttp") || !strings.Contains(directLink, "host=cdn.example.com") ||
+		!strings.Contains(directLink, "198.51.100.20") || !strings.Contains(directLink, "18443") {
+		t.Fatalf("direct link does not match selected inbound: %s", directLink)
+	}
+	if !strings.Contains(spareLink, "type=xhttp") || !strings.Contains(spareLink, "host=cdn.example.com") || strings.Contains(spareLink, "downloadSettings") {
+		t.Fatalf("spare link mismatch: %s", spareLink)
+	}
+
+	// ---- Select existing TCP inbound; Direct Download must be turned off ----
+	resp = p.request(http.MethodPost, "/panel/api/tunnels", map[string]any{
+		"name": "Selected TCP", "node_id": nodeID, "engine": "xray", "protocol": "tcp",
+		"auto_start": false, "enabled": true,
+		"engine_config": map[string]any{"inbound_id": 2, "direct_download": true},
+	})
+	expectStatus(t, "create tcp selected tunnel", resp, http.StatusCreated)
+	tun2 := resp.obj(t)["tunnel"].(map[string]any)
+	tun2ID := tun2["id"].(string)
+	resp = p.request(http.MethodPost, "/panel/api/tunnels/"+tun2ID+"/apply", nil)
+	expectStatus(t, "apply tcp selected tunnel", resp, http.StatusOK)
+	out2 := resp.obj(t)
+	if apply2 := out2["apply"].(map[string]any); apply2["ok"] != true {
+		t.Fatalf("tcp apply failed: %+v", apply2)
+	}
+	fake.mu.Lock()
+	createsAfterTCP := fake.creates
+	inb2 := *fake.inbounds[2]
+	fake.mu.Unlock()
+	if createsAfterTCP != 0 {
+		t.Fatalf("selecting TCP inbound must not create another inbound (creates=%d)", createsAfterTCP)
+	}
+	view2 := out2["tunnel"].(map[string]any)
+	ec2 := view2["engine_config"].(map[string]any)
+	if ec2["direct_download"] != false || ec2["xhttp"] != false || ec2["private_key"] != priv2 ||
+		ec2["short_id"] != "beef4321" || ec2["server_name"] != "tcp.example.com" {
+		t.Fatalf("TCP selected tunnel config mismatch: %+v", ec2)
+	}
+	if int(view2["target_port"].(float64)) != 18444 {
+		t.Fatalf("TCP selected tunnel must keep inbound port 18444, got %v", view2["target_port"])
+	}
+	if dl2, _ := view2["direct_link"].(string); dl2 != "" {
+		t.Fatalf("TCP tunnel must not have a direct link: %s", dl2)
+	}
+	link2, _ := view2["client_link"].(string)
+	if !strings.Contains(link2, "type=tcp") || !strings.Contains(link2, "flow=xtls-rprx-vision") || !strings.Contains(link2, "sni=tcp.example.com") {
+		t.Fatalf("TCP selected tunnel link mismatch: %s", link2)
+	}
+	clients2 := parseSettingsClients(t, inb2.Settings)
+	if len(clients2) != 2 {
+		t.Fatalf("TCP inbound should keep original client and add the tunnel client: %+v", clients2)
+	}
+
+	// ---- Switching back to automatic mode creates a fresh inbound ----
+	resp = p.request(http.MethodPut, "/panel/api/xui/settings", map[string]any{
+		"url": xuiSrv.URL, "username": "admin", "password": "s3cret-pass",
+		"enabled": true, "auto_create": true,
+	})
+	expectStatus(t, "enable xui auto create", resp, http.StatusOK)
+	resp = p.request(http.MethodPut, "/panel/api/tunnels/"+tun2ID, map[string]any{
+		"name": "Selected TCP", "node_id": nodeID, "engine": "xray", "protocol": "tcp",
+		"enabled": true, "auto_start": false,
+		"engine_config": map[string]any{"inbound_id": 0, "direct_download": true},
+	})
+	expectStatus(t, "switch tunnel back to auto", resp, http.StatusOK)
+	switched := resp.obj(t)["tunnel"].(map[string]any)
+	if _, stillSelected := switched["engine_config"].(map[string]any)["xui_inbound_selected"]; stillSelected {
+		t.Fatalf("selection flag must be cleared when switching to auto: %+v", switched["engine_config"])
+	}
+	resp = p.request(http.MethodPost, "/panel/api/tunnels/"+tun2ID+"/apply", nil)
+	expectStatus(t, "apply auto tunnel", resp, http.StatusOK)
+	fake.mu.Lock()
+	createsFinal := fake.creates
+	totalFinal := len(fake.inbounds)
+	fake.mu.Unlock()
+	if createsFinal != 1 || totalFinal != 3 {
+		t.Fatalf("auto mode should create exactly one fresh inbound: creates=%d total=%d", createsFinal, totalFinal)
+	}
+	finalView := resp.obj(t)["tunnel"].(map[string]any)
+	finalEC := finalView["engine_config"].(map[string]any)
+	if int(finalEC["xui_inbound_id"].(float64)) != 3 {
+		t.Fatalf("auto mode tunnel should move to new inbound #3: %+v", finalEC)
 	}
 }

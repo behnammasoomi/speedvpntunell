@@ -365,6 +365,66 @@ func sanitizeEngineConfig(engine string, incoming map[string]any, prev model.Tun
 			}
 		}
 		if incoming != nil {
+			if raw, ok := incoming["inbound_id"]; ok {
+				id := int64(0)
+				if n, err := strconv.ParseInt(strings.TrimSpace(strVal(raw)), 10, 64); err == nil && n > 0 {
+					id = n
+				}
+				if id > 0 {
+					// The operator selected an inbound created manually in the
+					// x-ui / 3x-ui panel. Never create a new inbound for this
+					// tunnel; bind to the selected one and adopt its settings.
+					oldID, _ := cfgInt64(cfg["xui_inbound_id"])
+					wasSelected := false
+					if v, ok := cfg["xui_inbound_selected"]; ok {
+						wasSelected, _ = parseBoolValue(v)
+					}
+					cfg["xui_inbound_id"] = id
+					cfg["xui_inbound_selected"] = true
+					cfg["xui_managed"] = true
+					delete(cfg, "xui_last_error")
+					if oldID != id || !wasSelected {
+						// Newly selected (or switched) inbound: its metadata is
+						// fetched from the panel on apply.
+						if wasSelected && oldID > 0 && oldID != id {
+							prev := cfgInt64Slice(cfg["xui_prev_selected_ids"])
+							prev = append(prev, oldID)
+							cfg["xui_prev_selected_ids"] = prev
+						}
+						delete(cfg, "xui_inbound_remark")
+						delete(cfg, "xui_tag")
+						delete(cfg, "xui_client_email")
+						delete(cfg, "xui_domain")
+					}
+				} else {
+					wasSelected := false
+					if v, ok := cfg["xui_inbound_selected"]; ok {
+						wasSelected, _ = parseBoolValue(v)
+					}
+					delete(cfg, "xui_inbound_selected")
+					if wasSelected {
+						// Switching an explicit existing-inbound tunnel back to
+						// automatic mode: forget the borrowed inbound so the
+						// panel creates/owns a fresh inbound for this tunnel,
+						// and remember the old one so the tunnel's lingering
+						// client there never makes auto mode hijack it.
+						prev := cfgInt64Slice(cfg["xui_prev_selected_ids"])
+						if oldID, ok := cfgInt64(cfg["xui_inbound_id"]); ok && oldID > 0 {
+							prev = append(prev, oldID)
+						}
+						if len(prev) > 0 {
+							cfg["xui_prev_selected_ids"] = prev
+						}
+						delete(cfg, "xui_inbound_id")
+						delete(cfg, "xui_managed")
+						delete(cfg, "xui_inbound_remark")
+						delete(cfg, "xui_tag")
+						delete(cfg, "xui_client_email")
+						delete(cfg, "xui_domain")
+						delete(cfg, "xui_last_error")
+					}
+				}
+			}
 			if raw, ok := incoming["direct_download"]; ok {
 				direct, valid := parseBoolValue(raw)
 				if !valid {
@@ -464,6 +524,32 @@ func cfgInt64(v any) (int64, bool) {
 		return n, err == nil && n > 0
 	}
 	return 0, false
+}
+
+// cfgInt64Slice reads a persisted list of positive inbound IDs (JSON reload
+// yields []any with float64 elements).
+func cfgInt64Slice(v any) []int64 {
+	var out []int64
+	seen := map[int64]bool{}
+	add := func(id int64) {
+		if id > 0 && !seen[id] {
+			seen[id] = true
+			out = append(out, id)
+		}
+	}
+	switch vals := v.(type) {
+	case []int64:
+		for _, id := range vals {
+			add(id)
+		}
+	case []any:
+		for _, raw := range vals {
+			if id, ok := cfgInt64(raw); ok {
+				add(id)
+			}
+		}
+	}
+	return out
 }
 
 func parsePortValue(v any) (int, bool) {
@@ -591,6 +677,11 @@ func (s *Server) prepareTunnel(base model.Tunnel, in tunnelInput, creating bool)
 	}
 
 	t.PublicPort = in.PublicPort
+	if t.PublicPort == 0 && !creating {
+		// Editing a tunnel with the public port left blank keeps its current
+		// port; new tunnels (and tunnels without one) get the first free port.
+		t.PublicPort = base.PublicPort
+	}
 	t.TargetPort = in.TargetPort
 	t.ControlPort = in.ControlPort
 	t.TargetHost = strings.TrimSpace(in.TargetHost)
@@ -640,6 +731,15 @@ func (s *Server) prepareTunnel(base model.Tunnel, in tunnelInput, creating bool)
 		}
 	}
 
+	if t.PublicPort == 0 {
+		// Empty public_port on a new tunnel: pick the first free port on the
+		// hub automatically so the operator never has to open/guess a port or
+		// collide with the panel, agent or another tunnel.
+		t.PublicPort = allocatePublicPort(siblings, settings)
+		if t.PublicPort == 0 {
+			return t, errors.New("هیچ پورت عمومی آزادی روی سرور ایران پیدا نشد؛ یک پورت خالی وارد کنید")
+		}
+	}
 	// Reserved ports on the hub public interface.
 	if err := validate.Port(t.PublicPort); err != nil {
 		return t, errors.New("پورت عمومی باید بین ۱ تا ۶۵۵۳۵ باشد")
@@ -758,15 +858,19 @@ func (s *Server) prepareTunnel(base model.Tunnel, in tunnelInput, creating bool)
 		return t, err
 	}
 
+	// A tunnel bound to an operator-selected inbound in x-ui / 3x-ui takes its
+	// foreign port from that inbound when the tunnel is applied, so pre-flight
+	// checks against a placeholder target_port would only reject valid setups.
+	selectedExisting := tunnel.XUIInboundSelected(t)
 	// Direct Download binds XHTTP on 0.0.0.0:<target_port> on the foreign
 	// server, so that port must not collide with any other Xray inbound on the
 	// same foreign server (in either direction) or with the node agent port.
-	if t.Engine == model.EngineXray && tunnel.DirectDownload(t) {
+	if !selectedExisting && t.Engine == model.EngineXray && tunnel.DirectDownload(t) {
 		if agentPort := urlPortOrDefault(node.AgentURL); agentPort != 0 && agentPort == t.TargetPort {
 			return t, fmt.Errorf("پورت Xray خارج %d با پورت عامل نود (%d) تداخل دارد؛ پورت دیگری انتخاب کنید", t.TargetPort, agentPort)
 		}
 	}
-	if t.Engine == model.EngineXray {
+	if !selectedExisting && t.Engine == model.EngineXray {
 		for _, o := range siblings {
 			if o.Engine != model.EngineXray || !s.sameGREEndpoints(o, t) || o.TargetPort != t.TargetPort {
 				continue
@@ -828,6 +932,45 @@ func allocateGREKey(siblings []model.Tunnel) int {
 	for k := 1; k <= maxAutoGreKey; k++ {
 		if !used[k] {
 			return k
+		}
+	}
+	return 0
+}
+
+// allocatePublicPort returns the first free TCP port on the Iran hub for a
+// new tunnel's public listener. It avoids the panel/agent ports, every other
+// tunnel's public/control port and ports already bound on the host. It mirrors
+// the automatic foreign-port range (10443-10463) first, then common service
+// ports and a wider ephemeral range.
+func allocatePublicPort(siblings []model.Tunnel, settings model.Settings) int {
+	used := map[int]bool{
+		settings.PanelPort: true,
+		settings.AgentPort: true,
+	}
+	for _, o := range siblings {
+		if o.PublicPort > 0 {
+			used[o.PublicPort] = true
+		}
+		if o.ControlPort > 0 {
+			used[o.ControlPort] = true
+		}
+	}
+	candidates := make([]int, 0, 25100)
+	for p := 10443; p <= 10463; p++ {
+		candidates = append(candidates, p)
+	}
+	for _, p := range []int{2083, 2087, 2096, 8443, 2053, 443} {
+		candidates = append(candidates, p)
+	}
+	for p := 20000; p <= 45000; p++ {
+		candidates = append(candidates, p)
+	}
+	for _, p := range candidates {
+		if p < 1 || p > 65535 || used[p] {
+			continue
+		}
+		if tunnel.PortIsFree(p) {
+			return p
 		}
 	}
 	return 0
@@ -1012,8 +1155,15 @@ func (s *Server) applyTunnelLocked(ctx context.Context, t model.Tunnel, node mod
 	var xuiNote string
 	if t.Engine == model.EngineXray {
 		xst := settings.XUI
-		if xst.Enabled && xst.AutoCreate {
-			wasManaged := tunnel.XUIManaged(t)
+		selectedExisting := tunnel.XUIInboundSelected(t)
+		wasManaged := tunnel.XUIManaged(t) || selectedExisting
+		if selectedExisting && (!xst.Enabled || strings.TrimSpace(xst.URL) == "" || strings.TrimSpace(xst.Username) == "" || xst.Password == "") {
+			res.Error = "این تونل به اینباند انتخاب‌شده در x-ui / 3x-ui متصل است؛ ابتدا اتصال پنل x-ui را در تنظیمات فعال و ذخیره کنید"
+			res.Message = res.Error
+			s.saveTunnelStatus(t.ID, model.StatusError, res.Message, 0, 0, 0)
+			return res
+		}
+		if xst.Enabled && (xst.AutoCreate || wasManaged) {
 			if !wasManaged && node.ID != "" && node.AgentURL != "" {
 				// Free the foreign port if this tunnel was previously running its own Xray.
 				sctx, scancel := context.WithTimeout(ctx, 8*time.Second)
@@ -1022,6 +1172,18 @@ func (s *Server) applyTunnelLocked(ctx context.Context, t model.Tunnel, node mod
 			}
 			updated, xres, xerr := s.ensureXUIForTunnel(ctx, t, xst)
 			if xerr != nil {
+				if selectedExisting {
+					res.Error = "همگام‌سازی با اینباند انتخاب‌شده در x-ui / 3x-ui ناموفق بود: " + xerr.Error()
+					res.Message = res.Error
+					_, _ = s.store.UpdateTunnel(t.ID, func(tt *model.Tunnel) {
+						if tt.EngineConfig == nil {
+							tt.EngineConfig = map[string]any{}
+						}
+						tt.EngineConfig["xui_last_error"] = xerr.Error()
+					})
+					s.saveTunnelStatus(t.ID, model.StatusError, res.Message, 0, 0, 0)
+					return res
+				}
 				if wasManaged {
 					res.Warnings = append(res.Warnings, "دسترسی به پنل x-ui / 3x-ui برقرار نشد؛ تونل همچنان مدیریت‌شده باقی ماند تا پورت سرور خارج دوباره اشغال نشود: "+xerr.Error())
 					if kept, ok := s.store.UpdateTunnel(t.ID, func(tt *model.Tunnel) {
@@ -1105,7 +1267,7 @@ func (s *Server) applyTunnelLocked(ctx context.Context, t model.Tunnel, node mod
 	// another service. Adopt the effective port, persist it, and re-point the
 	// hub relay + regenerated share links at it.
 	var portChangeNote string
-	if tunnel.DirectDownload(t) && nodeSt.TargetPort > 0 && nodeSt.TargetPort != t.TargetPort {
+	if !tunnel.XUIManaged(t) && !tunnel.XUIInboundSelected(t) && tunnel.DirectDownload(t) && nodeSt.TargetPort > 0 && nodeSt.TargetPort != t.TargetPort {
 		oldPort, newPort := t.TargetPort, nodeSt.TargetPort
 		if _, ok := s.store.UpdateTunnel(t.ID, func(tt *model.Tunnel) { tt.TargetPort = newPort }); !ok {
 			msg := "ذخیرهٔ پورت جدید سرور خارج ناموفق بود"

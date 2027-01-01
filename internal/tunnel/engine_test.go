@@ -414,6 +414,27 @@ func TestXrayDirectDownloadConfigAndLinks(t *testing.T) {
 	if dhs["path"] != path || dhs["mode"] != "auto" {
 		t.Fatalf("unexpected download xhttpSettings: %+v", dhs)
 	}
+	// The XHTTP host must match the inbound's xhttpSettings.host so the panel
+	// does not answer 404 on a mismatched Host header.
+	if q.Get("host") != "www.cloudflare.com" || dhs["host"] != "www.cloudflare.com" {
+		t.Fatalf("direct link must carry XHTTP host on both legs: top=%q download=%+v", q.Get("host"), dhs)
+	}
+	// A persisted panel domain (xui_domain) wins over the REALITY SNI/SNI.
+	withDomain := tun
+	domainCfg := map[string]any{}
+	for k, v := range tun.EngineConfig {
+		domainCfg[k] = v
+	}
+	domainCfg["xui_domain"] = "cdn.example.com"
+	withDomain.EngineConfig = domainCfg
+	dl := XrayDirectClientLink(withDomain, "203.0.113.10", "198.51.100.20")
+	du, _ := url.Parse(dl)
+	dq := du.Query()
+	hostDownload := map[string]any{}
+	_ = json.Unmarshal([]byte(dq.Get("extra")), &hostDownload)
+	if dq.Get("host") != "cdn.example.com" || hostDownload["downloadSettings"].(map[string]any)["xhttpSettings"].(map[string]any)["host"] != "cdn.example.com" {
+		t.Fatalf("link must use xui_domain as host: %s", dl)
+	}
 	if q.Get("pbk") != str(tun.EngineConfig["public_key"]) || q.Get("sid") != str(tun.EngineConfig["short_id"]) ||
 		q.Get("security") != "reality" || q.Get("sni") != "www.cloudflare.com" {
 		t.Fatalf("unexpected direct link security params: %v", q)
@@ -448,6 +469,31 @@ func TestXrayDirectDownloadConfigAndLinks(t *testing.T) {
 	}
 	if got := XrayClientLink(plain, "203.0.113.10"); !strings.Contains(got, "type=tcp") || !strings.Contains(got, "flow=xtls-rprx-vision") {
 		t.Fatalf("non-direct link changed: %s", got)
+	}
+
+	// A tunnel bound to an existing XHTTP inbound (direct download disabled)
+	// still produces XHTTP links, without downloadSettings.
+	xhttpOnly := baseTunnel(model.EngineXray)
+	xhttpOnly.EngineConfig = map[string]any{"xhttp": true, "xui_domain": "edge.example.com", "path": "/edge"}
+	EnsureEngineDefaults(&xhttpOnly)
+	only := XrayClientLink(xhttpOnly, "203.0.113.10")
+	ou, err := url.Parse(only)
+	if err != nil {
+		t.Fatalf("parse xhttp-only link: %v", err)
+	}
+	oq := ou.Query()
+	if oq.Get("type") != "xhttp" || oq.Get("host") != "edge.example.com" || oq.Get("path") != "/edge" || oq.Get("flow") != "" {
+		t.Fatalf("unexpected xhttp-only link: %s", only)
+	}
+	var onlyExtra map[string]any
+	if err := json.Unmarshal([]byte(oq.Get("extra")), &onlyExtra); err != nil || onlyExtra["mode"] != "auto" {
+		t.Fatalf("unexpected xhttp-only extra: %q", oq.Get("extra"))
+	}
+	if _, ok := onlyExtra["downloadSettings"]; ok {
+		t.Fatalf("xhttp-only link must not carry downloadSettings: %+v", onlyExtra)
+	}
+	if got := XrayDirectClientLink(xhttpOnly, "203.0.113.10", "198.51.100.20"); got != "" {
+		t.Fatalf("xhttp-only tunnel must not produce a direct link: %s", got)
 	}
 
 	// An explicit XHTTP path is kept, normalized with a leading slash.
@@ -815,6 +861,31 @@ func TestManagerApplyAndShutdown(t *testing.T) {
 	mgr.Shutdown()
 	if env.Relays.Active(procKey(env, tun.ID, "link-relay")) {
 		t.Fatal("Shutdown did not stop relays")
+	}
+}
+
+func TestXrayManagedNodeApplyStopsLeftoverLocalProcess(t *testing.T) {
+	ctx := context.Background()
+	env := dryEnv(t, model.RoleNode)
+	tun := baseTunnel(model.EngineXray)
+	tun.EngineConfig = map[string]any{"xui_managed": true}
+	key := procKey(env, tun.ID, "xray")
+	if err := env.Procs.Start(ctx, key, filepath.Join(env.DataDir, "xray.log"), "xray"); err != nil {
+		t.Fatalf("start fake leftover xray: %v", err)
+	}
+	if !env.Procs.Running(key) {
+		t.Fatal("fake leftover xray should be running")
+	}
+	e := &XrayEngine{}
+	msg, err := e.Apply(ctx, env, sampleInput(tun))
+	if err != nil {
+		t.Fatalf("managed apply: %v", err)
+	}
+	if env.Procs.Running(key) {
+		t.Fatal("managed apply must stop the leftover local xray process to free the old port")
+	}
+	if !strings.Contains(msg, "10443") {
+		t.Fatalf("unexpected managed apply message: %q", msg)
 	}
 }
 

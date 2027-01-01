@@ -986,8 +986,9 @@ func xuiSpecForTunnel(t model.Tunnel, settings model.XUISettings, preferred int6
 		return xui.InboundSpec{}, errors.New("کلیدهای Xray تونل کامل نیستند؛ تونل را دوباره ذخیره کنید")
 	}
 	direct := tunnel.DirectDownload(t)
+	isXHTTP := tunnel.XrayXHTTPTransport(t)
 	flow := strings.TrimSpace(strVal(cfg["flow"]))
-	if direct {
+	if isXHTTP {
 		flow = ""
 	}
 	path := strings.TrimSpace(strVal(cfg["path"]))
@@ -1036,7 +1037,7 @@ func xuiSpecForTunnel(t model.Tunnel, settings model.XUISettings, preferred int6
 		Email:          "svp-" + t.ID,
 		ClientUUID:     uuid,
 		Flow:           flow,
-		XHTTP:          direct,
+		XHTTP:          isXHTTP,
 		Path:           path,
 		Host:           host,
 		Mode:           xui.DefaultXHTTPMode,
@@ -1082,27 +1083,88 @@ func (s *Server) ensureXUIForTunnel(ctx context.Context, t model.Tunnel, setting
 	// settings.InboundID shared fallback is intentionally ignored so a new
 	// tunnel never attaches its client to a pre-existing inbound. Such a
 	// tunnel gets a brand-new inbound (SpeedvpnNew, SpeedvpnNew2, ...).
+	// When the operator explicitly selected an existing inbound in the tunnel
+	// form (xui_inbound_selected=true), we bind to that inbound, adopt its
+	// REALITY/client settings into the tunnel and never create a new inbound.
+	selectedExisting := tunnel.XUIInboundSelected(t)
 	preferred := int64(0)
 	owned := false
 	if id, ok := cfgInt64(t.EngineConfig["xui_inbound_id"]); ok && id > 0 {
 		preferred = id
 		owned = true
 	}
+	if selectedExisting && preferred == 0 {
+		return t, res, errors.New("شناسه اینباند انتخاب‌شده برای این تونل ثبت نشده است")
+	}
 	cctx, cancel := context.WithTimeout(ctx, 25*time.Second)
 	defer cancel()
 
-	// Read the owned inbound first so an operator-selected host on that
-	// inbound can seed the domain auto-detection.
-	var ownedHost string
+	// Read the owned/selected inbound first so its host/REALITY keys can seed
+	// the spec and the tunnel share links.
+	var ownedHost, selectedHost string
 	if owned && preferred > 0 {
-		if inb, gerr := client.GetInbound(cctx, preferred); gerr == nil && inb != nil {
+		if inb, gerr := client.GetInbound(cctx, preferred); gerr == nil && inb != nil && inb.ID > 0 {
 			ownedHost = xuiInboundHost(inb)
+			if selectedExisting {
+				rt, rerr := xui.RuntimeFromInbound(inb)
+				if rerr != nil {
+					return t, res, rerr
+				}
+				cfg := make(map[string]any, len(t.EngineConfig)+1)
+				for k, v := range t.EngineConfig {
+					cfg[k] = v
+				}
+				cfg["private_key"] = rt.PrivateKey
+				cfg["public_key"] = rt.PublicKey
+				cfg["short_id"] = rt.ShortID
+				cfg["server_name"] = rt.SNI
+				cfg["dest"] = rt.Dest
+				cfg["flow"] = rt.Flow
+				// The selected inbound's transport is authoritative. A TCP
+				// inbound cannot carry XHTTP downloadSettings, so Direct
+				// Download is turned off for it; an XHTTP inbound keeps the
+				// operator's direct-download choice.
+				cfg["xhttp"] = rt.XHTTP
+				if !rt.XHTTP {
+					cfg["direct_download"] = false
+				}
+				if rt.XHTTP && rt.Path != "" {
+					cfg["path"] = rt.Path
+				}
+				t.EngineConfig = cfg
+				t.TargetPort = rt.Port
+				if rt.Host != "" {
+					selectedHost = rt.Host
+					ownedHost = rt.Host
+				}
+			}
+		} else if selectedExisting {
+			if gerr == nil {
+				gerr = errors.New("inbound not found")
+			}
+			return t, res, fmt.Errorf("اینباند انتخاب‌شده #%d در پنل %s پیدا نشد: %w", preferred, client.PanelName(), gerr)
 		}
 	}
 	nodePublicIP, hubPublicIP := s.xuiNetworkForTunnel(t)
 	spec, err := xuiSpecForTunnel(t, settings, preferred, owned, ownedHost, nodePublicIP, hubPublicIP)
 	if err != nil {
 		return t, res, err
+	}
+	if selectedExisting {
+		spec.NoCreate = true
+		spec.PreferredOwned = true
+		spec.PreferredID = preferred
+		if selectedHost != "" {
+			spec.Host = selectedHost
+		}
+		if t.TargetPort > 0 {
+			spec.Port = t.TargetPort
+		}
+	} else if excluded := cfgInt64Slice(t.EngineConfig["xui_prev_selected_ids"]); len(excluded) > 0 {
+		// Switched back to auto mode: never adopt the operator's previously
+		// selected inbounds as tunnel-owned just because the tunnel's old
+		// client is still present there.
+		spec.ExcludeIDs = excluded
 	}
 	er, err := client.EnsureInbound(cctx, spec)
 	if err != nil {
@@ -1152,6 +1214,19 @@ func (s *Server) ensureXUIForTunnel(ctx context.Context, t model.Tunnel, setting
 				}
 			}
 		}
+		if selectedExisting {
+			// The selected inbound's REALITY keys/SNI and transport replace
+			// whatever the tunnel had before, even when those fields were
+			// already populated (for example after switching inbounds).
+			for _, k := range []string{"server_name", "short_id", "flow", "private_key", "public_key", "dest", "path"} {
+				if v, ok := t.EngineConfig[k]; ok {
+					tt.EngineConfig[k] = v
+				}
+			}
+			tt.EngineConfig["xhttp"] = tunnel.XrayXHTTPTransport(t)
+			tt.EngineConfig["direct_download"] = tunnel.DirectDownload(t)
+			tt.EngineConfig["xui_inbound_selected"] = true
+		}
 		tt.EngineConfig["xui_managed"] = true
 		tt.EngineConfig["xui_inbound_id"] = er.InboundID
 		tt.EngineConfig["xui_inbound_remark"] = res.Remark
@@ -1160,6 +1235,9 @@ func (s *Server) ensureXUIForTunnel(ctx context.Context, t model.Tunnel, setting
 		tt.EngineConfig["xui_domain"] = spec.Host
 		tt.EngineConfig["xui_updated_at"] = now
 		delete(tt.EngineConfig, "xui_last_error")
+		if !selectedExisting {
+			delete(tt.EngineConfig, "xui_prev_selected_ids")
+		}
 		if newPort > 0 && newPort != tt.TargetPort {
 			tt.TargetPort = newPort
 		}

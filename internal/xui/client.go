@@ -1148,24 +1148,34 @@ type InboundSpec struct {
 	// tunnel (persisted xui_inbound_id), so it is updated in place even if the
 	// operator renamed it in the panel.
 	PreferredOwned bool
-	Tag            string // our tag (may be rewritten by the panel)
-	Remark         string // remark used to find/create our own inbound
-	Port           int
-	Protocol       string
-	Email          string
-	ClientUUID     string
-	Flow           string
-	SubID          string
-	XHTTP          bool
-	Path           string
-	Host           string
-	Mode           string
-	SNI            string
-	Dest           string
-	PrivateKey     string
-	PublicKey      string
-	ShortID        string
-	SpiderX        string
+	// NoCreate forbids creating a brand-new inbound when PreferredID is not
+	// found. Used when the operator explicitly selected an existing inbound in
+	// the panel: a missing/deleted inbound must fail clearly instead of
+	// silently creating another one.
+	NoCreate bool
+	// ExcludeID is an inbound that must be ignored while looking for a tunnel's
+	// own inbound (tag/client match). Used after a tunnel is switched back to
+	// automatic mode so the operator's previously selected inbounds are never
+	// hijacked as tunnel-owned.
+	ExcludeIDs []int64
+	Tag        string // our tag (may be rewritten by the panel)
+	Remark     string // remark used to find/create our own inbound
+	Port       int
+	Protocol   string
+	Email      string
+	ClientUUID string
+	Flow       string
+	SubID      string
+	XHTTP      bool
+	Path       string
+	Host       string
+	Mode       string
+	SNI        string
+	Dest       string
+	PrivateKey string
+	PublicKey  string
+	ShortID    string
+	SpiderX    string
 	// DownloadAddr/DownloadPort describe the direct download leg embedded in
 	// the inbound's xhttpSettings.downloadSettings (foreign server public IP
 	// and its XHTTP port). Empty DownloadAddr omits downloadSettings.
@@ -1349,6 +1359,7 @@ func buildVLESSInbound(spec InboundSpec, clients []map[string]interface{}) (*mod
 					"spiderX":     spiderX,
 				},
 				"xhttpSettings": map[string]interface{}{
+					"host": host,
 					"path": path,
 					"mode": mode,
 				},
@@ -1432,6 +1443,124 @@ func parseInboundClients(settings string) []map[string]interface{} {
 	return doc.Clients
 }
 
+// InboundRuntime holds the connection parameters of an existing panel inbound
+// so a tunnel can adopt them (instead of creating its own keys/config).
+type InboundRuntime struct {
+	Port       int
+	Protocol   string
+	Remark     string
+	Tag        string
+	Network    string
+	Security   string
+	Host       string
+	Path       string
+	Mode       string
+	SNI        string
+	Dest       string
+	ShortID    string
+	PrivateKey string
+	PublicKey  string
+	Flow       string
+	XHTTP      bool
+}
+
+// RuntimeFromInbound extracts VLESS + REALITY connection parameters from a
+// panel inbound. It supports both TCP and XHTTP inbounds created manually in
+// x-ui / 3x-ui or by a previous tunnel.
+func RuntimeFromInbound(inb *model.XUIInbound) (*InboundRuntime, error) {
+	if inb == nil {
+		return nil, errors.New("inbound not found")
+	}
+	proto := strings.ToLower(strings.TrimSpace(inb.Protocol))
+	if proto != "vless" {
+		return nil, fmt.Errorf("inbound #%d uses %q; only VLESS + REALITY inbounds can be used for Xray tunnels", inb.ID, firstNonEmpty(proto, "unknown"))
+	}
+	var stream map[string]interface{}
+	if err := json.Unmarshal([]byte(inb.StreamSettings), &stream); err != nil || stream == nil {
+		return nil, fmt.Errorf("inbound #%d stream settings are not valid JSON", inb.ID)
+	}
+	security := strings.ToLower(strField(stream, "security"))
+	if security != "reality" {
+		return nil, fmt.Errorf("inbound #%d security is %q; only REALITY inbounds are supported", inb.ID, firstNonEmpty(security, "none"))
+	}
+	reality, _ := stream["realitySettings"].(map[string]interface{})
+	if reality == nil {
+		return nil, fmt.Errorf("inbound #%d has no realitySettings", inb.ID)
+	}
+	rt := &InboundRuntime{
+		Port:       inb.Port,
+		Protocol:   proto,
+		Remark:     inb.Remark,
+		Tag:        inb.Tag,
+		Network:    strings.ToLower(firstNonEmpty(strField(stream, "network"), "tcp")),
+		Security:   security,
+		PrivateKey: strings.TrimSpace(strField(reality, "privateKey")),
+		ShortID:    strings.ToLower(strings.TrimSpace(firstStringListField(reality, "shortIds"))),
+		SNI:        strings.ToLower(strings.TrimSpace(firstStringListField(reality, "serverNames"))),
+		Dest:       strings.TrimSpace(firstNonEmpty(strField(reality, "dest"), strField(reality, "target"))),
+	}
+	if rset, ok := reality["settings"].(map[string]interface{}); ok {
+		rt.PublicKey = strings.TrimSpace(strField(rset, "publicKey"))
+		if rt.PrivateKey == "" {
+			rt.PrivateKey = strings.TrimSpace(strField(rset, "privateKey"))
+		}
+		if rt.ShortID == "" {
+			rt.ShortID = strings.ToLower(strings.TrimSpace(firstStringListField(rset, "shortIds")))
+		}
+		if rt.SNI == "" {
+			rt.SNI = strings.ToLower(strings.TrimSpace(firstStringListField(rset, "serverNames")))
+		}
+	}
+	if rt.PublicKey == "" && rt.PrivateKey != "" {
+		if pub, err := PublicKeyFromPrivate(rt.PrivateKey); err == nil {
+			rt.PublicKey = pub
+		}
+	}
+	if rt.PrivateKey == "" || rt.PublicKey == "" || rt.SNI == "" || rt.ShortID == "" {
+		return nil, fmt.Errorf("inbound #%d REALITY settings are incomplete (need serverNames, shortIds and privateKey)", inb.ID)
+	}
+	if rt.Dest == "" {
+		rt.Dest = rt.SNI + ":443"
+	}
+	rt.XHTTP = rt.Network == "xhttp"
+	if rt.XHTTP {
+		xh, _ := stream["xhttpSettings"].(map[string]interface{})
+		rt.Host = strings.ToLower(strings.TrimSpace(strField(xh, "host")))
+		rt.Path = strings.TrimSpace(strField(xh, "path"))
+		if rt.Path == "" {
+			rt.Path = DefaultXHTTPPath
+		}
+		if !strings.HasPrefix(rt.Path, "/") {
+			rt.Path = "/" + rt.Path
+		}
+		rt.Mode = strings.ToLower(strings.TrimSpace(strField(xh, "mode")))
+		if rt.Mode == "" {
+			rt.Mode = DefaultXHTTPMode
+		}
+		rt.Flow = ""
+	} else if rt.Network == "tcp" {
+		for _, cl := range parseInboundClients(inb.Settings) {
+			if flow := strings.TrimSpace(strField(cl, "flow")); flow != "" {
+				rt.Flow = flow
+				break
+			}
+		}
+	} else {
+		return nil, fmt.Errorf("inbound #%d network is %q; only tcp and xhttp are supported", inb.ID, rt.Network)
+	}
+	return rt, nil
+}
+
+func firstStringListField(m map[string]interface{}, key string) string {
+	list, _ := m[key].([]interface{})
+	for _, v := range list {
+		if s, ok := v.(string); ok && strings.TrimSpace(s) != "" {
+			return s
+		}
+	}
+	return ""
+}
+
 func sameJSON(a, b string) bool {
 	var av, bv interface{}
 	if json.Unmarshal([]byte(a), &av) != nil || json.Unmarshal([]byte(b), &bv) != nil {
@@ -1510,11 +1639,24 @@ func isInboundPortConflict(err error) bool {
 		"port already exists",
 		"port already in use",
 		"port already occupied",
+		"port already used",
+		"port is already",
+		"port already",
 		"already used by inbound",
 		"already used by this panel",
+		"already used by other",
 		"already forwarded on inbound",
+		"already in use",
+		"already occupied",
+		"address in use",
+		"address already in use",
+		"failed to listen",
+		"listen tcp",
 		"duplicate port",
 		"port conflict",
+		"port is occupied",
+		"port occupied",
+		"is occupied",
 	} {
 		if strings.Contains(msg, needle) {
 			return true
@@ -1576,6 +1718,12 @@ func (c *Client) EnsureInbound(ctx context.Context, spec InboundSpec) (*EnsureRe
 		spec.SubID = "svp" + randutil.Hex(8)
 	}
 	res := &EnsureResult{ClientEmail: spec.Email, ClientID: spec.ClientUUID, Panel: c.PanelName()}
+	excluded := make(map[int64]bool, len(spec.ExcludeIDs))
+	for _, id := range spec.ExcludeIDs {
+		if id > 0 {
+			excluded[id] = true
+		}
+	}
 
 	inbounds, err := c.ListInbounds(ctx)
 	if err != nil {
@@ -1603,6 +1751,9 @@ func (c *Client) EnsureInbound(ctx context.Context, spec InboundSpec) (*EnsureRe
 	}
 	if found == nil && spec.Tag != "" {
 		for i := range inbounds {
+			if excluded[inbounds[i].ID] {
+				continue
+			}
 			if inbounds[i].Tag == spec.Tag {
 				found = &inbounds[i]
 				owned = true
@@ -1618,6 +1769,9 @@ func (c *Client) EnsureInbound(ctx context.Context, spec InboundSpec) (*EnsureRe
 		// match is intentionally not enough (it could steal another tunnel's
 		// inbound and cross-wire its port/keys).
 		for i := range inbounds {
+			if excluded[inbounds[i].ID] {
+				continue
+			}
 			if inboundHasSpecClient(&inbounds[i], spec) {
 				found = &inbounds[i]
 				owned = true
@@ -1628,6 +1782,9 @@ func (c *Client) EnsureInbound(ctx context.Context, spec InboundSpec) (*EnsureRe
 
 	// Create the inbound when no owned/shared inbound was found, picking a
 	// fresh remark (SpeedvpnNew, SpeedvpnNew2, ...) and tag.
+	if found == nil && spec.NoCreate {
+		return nil, fmt.Errorf("inbound #%d selected for this tunnel was not found in %s", spec.PreferredID, c.PanelName())
+	}
 	if found == nil {
 		baseRemark := strings.TrimSpace(spec.Remark)
 		if baseRemark == "" {

@@ -42,6 +42,44 @@ func XUIManaged(t model.Tunnel) bool {
 	return t.Engine == model.EngineXray && truthy(t.EngineConfig["xui_managed"])
 }
 
+// XrayXHTTPTransport reports whether the tunnel's client link must use the
+// XHTTP transport. Direct Download tunnels always use XHTTP; a tunnel bound to
+// an existing XHTTP inbound in the x-ui / 3x-ui panel uses XHTTP even when the
+// separate direct-download leg is turned off.
+func XrayXHTTPTransport(t model.Tunnel) bool {
+	if t.Engine != model.EngineXray {
+		return false
+	}
+	return truthy(t.EngineConfig["direct_download"]) || truthy(t.EngineConfig["xhttp"])
+}
+
+// XUIInboundSelected reports whether the operator explicitly selected an
+// existing x-ui / 3x-ui inbound for this tunnel (created manually in the panel
+// management page). In this mode the panel never creates a new inbound; it
+// binds to the selected one and adopts its REALITY keys/client settings.
+func XUIInboundSelected(t model.Tunnel) bool {
+	if t.Engine != model.EngineXray || !truthy(t.EngineConfig["xui_inbound_selected"]) {
+		return false
+	}
+	id, ok := engineConfigInt64(t.EngineConfig["xui_inbound_id"])
+	return ok && id > 0
+}
+
+func engineConfigInt64(v any) (int64, bool) {
+	switch x := v.(type) {
+	case int64:
+		return x, x > 0
+	case int:
+		return int64(x), x > 0
+	case float64:
+		return int64(x), x > 0
+	case string:
+		n, err := strconv.ParseInt(strings.TrimSpace(x), 10, 64)
+		return n, err == nil && n > 0
+	}
+	return 0, false
+}
+
 func truthy(v any) bool {
 	switch x := v.(type) {
 	case bool:
@@ -186,7 +224,7 @@ func EnsureEngineDefaults(t *model.Tunnel) {
 		if str(t.EngineConfig["dest"]) == "" {
 			t.EngineConfig["dest"] = str(t.EngineConfig["server_name"]) + ":443"
 		}
-		if DirectDownload(*t) {
+		if XrayXHTTPTransport(*t) {
 			p := strings.TrimSpace(str(t.EngineConfig["path"]))
 			if p == "" {
 				p = xrayDefaultXHTTPPath
@@ -237,13 +275,23 @@ func xrayShareLink(t model.Tunnel, host string, port int, includeDownload bool, 
 	q.Set("fp", "chrome")
 	q.Set("pbk", pbk)
 	q.Set("sid", sid)
-	if DirectDownload(t) {
+	if XrayXHTTPTransport(t) {
 		path := xrayXHTTPPath(t)
+		xhttpHost := strings.TrimSpace(str(cfg["xui_domain"]))
+		if xhttpHost == "" {
+			xhttpHost = sni
+		}
+		// The XHTTP host must match the server inbound's xhttpSettings.host.
+		// Without it clients fall back to the REALITY serverName and the panel
+		// inbound answers 404 on the wrong host.
+		if xhttpHost != "" {
+			q.Set("host", xhttpHost)
+		}
 		q.Set("type", "xhttp")
 		q.Set("path", path)
 		q.Set("mode", XrayXHTTPMode)
 		extra := map[string]any{"mode": XrayXHTTPMode}
-		if includeDownload {
+		if includeDownload && DirectDownload(t) {
 			addr := strings.TrimSpace(nodePublicIP)
 			if addr == "" {
 				return ""
@@ -251,6 +299,13 @@ func xrayShareLink(t model.Tunnel, host string, port int, includeDownload bool, 
 			downloadPort := t.TargetPort
 			if downloadPort == 0 {
 				downloadPort = 10443
+			}
+			downloadXHTTP := map[string]any{
+				"path": path,
+				"mode": XrayXHTTPMode,
+			}
+			if xhttpHost != "" {
+				downloadXHTTP["host"] = xhttpHost
 			}
 			extra["downloadSettings"] = map[string]any{
 				"address":  addr,
@@ -264,10 +319,7 @@ func xrayShareLink(t model.Tunnel, host string, port int, includeDownload bool, 
 					"shortId":     sid,
 					"spiderX":     "/",
 				},
-				"xhttpSettings": map[string]any{
-					"path": path,
-					"mode": XrayXHTTPMode,
-				},
+				"xhttpSettings": downloadXHTTP,
 			}
 		}
 		if b, err := json.Marshal(extra); err == nil {

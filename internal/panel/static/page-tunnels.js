@@ -170,6 +170,35 @@
       '</div>';
   }
 
+  function parseInboundMeta(inb) {
+    var stream = {};
+    try { stream = JSON.parse(inb.stream_settings || inb.streamSettings || '{}') || {}; } catch (e) { stream = {}; }
+    var reality = stream.realitySettings || {};
+    var rsets = reality.settings || {};
+    var network = String(stream.network || 'tcp').toLowerCase();
+    var security = String(stream.security || '').toLowerCase();
+    var xhttp = stream.xhttpSettings || {};
+    var sni = '';
+    var names = Array.isArray(reality.serverNames) ? reality.serverNames : (Array.isArray(rsets.serverNames) ? rsets.serverNames : []);
+    for (var i = 0; i < names.length; i++) { if (names[i]) { sni = String(names[i]); break; } }
+    var flow = '';
+    try {
+      var settings = JSON.parse(inb.settings || '{}') || {};
+      var clients = Array.isArray(settings.clients) ? settings.clients : [];
+      for (var j = 0; j < clients.length; j++) {
+        if (clients[j] && clients[j].flow) { flow = String(clients[j].flow); break; }
+      }
+    } catch (e2) { flow = ''; }
+    var proto = String(inb.protocol || '').toLowerCase();
+    var supported = proto === 'vless' && security === 'reality' && (network === 'tcp' || network === 'xhttp') && !!(reality.privateKey || (rsets && rsets.privateKey));
+    return {
+      id: String(inb.id), port: inb.port, remark: String(inb.remark || inb.tag || ''),
+      protocol: proto, network: network, security: security, xhttp: network === 'xhttp',
+      sni: sni, host: String(xhttp.host || ''), path: String(xhttp.path || '/'),
+      mode: String(xhttp.mode || 'auto'), flow: flow, supported: supported
+    };
+  }
+
   function selectOptions(list, selected) {
     return list.map(function (item) {
       var v = item[0], label = item[1];
@@ -203,8 +232,11 @@
       '<label class="field"><span>موتور تونل *</span><select name="engine"' + (isEdit ? ' disabled' : '') + '>' + selectOptions(engineChoices, engine) + '</select>' +
       '<small class="hint" id="tf-engine-hint">' + S.esc(engineHint(engine)) + '</small>' + (isEdit ? '<small class="hint">موتور پس از ساخت قابل تغییر نیست؛ برای موتور دیگر تونل جدید بسازید.</small>' : '') + '</label>' +
       '<label class="field"><span>سرور خارجی (خروجی) *</span><select name="node_id" required>' + (nodeChoices.length ? selectOptions(nodeChoices, nodeSel) : '<option value="">— سروری ثبت نشده —</option>') + '</select></label>' +
+      '<label class="field full" id="tf-row-inbound" style="display:none"><span>اینباند x-ui / 3x-ui (اختیاری)</span>' +
+      '<select name="inbound_id"><option value="">حالت خودکار — ساخت/مدیریت اینباند مستقل توسط پنل</option></select>' +
+      '<small class="hint" id="tf-hint-inbound">می‌توانید ابتدا در صفحهٔ «پنل x-ui / 3x-ui» یک اینباند VLESS + REALITY (TCP یا XHTTP) بسازید و اینجا همان اینباند را انتخاب کنید؛ در این حالت پنل هیچ اینباند جدیدی نمی‌سازد، تنظیمات و کلیدهای همان اینباند را برمی‌دارد و فقط کاربر این تونل را به آن اضافه می‌کند. خالی = ساخت خودکار اینباند جدید.</small></label>' +
       '<label class="field"><span>پروتکل تونل</span><select name="protocol"></select><small class="hint">Xray و GRE Link فقط TCP را پشتیبانی می‌کنند.</small></label>' +
-      '<label class="field"><span>پورت عمومی روی سرور ایران *</span><input type="number" name="public_port" min="1" max="65535" required value="' + S.esc(t.public_port || '') + '" placeholder="مثلاً 443 یا 2096"><small class="hint">کاربران به این پورت روی آی‌پی سرور ایران وصل می‌شوند.</small></label>' +
+      '<label class="field"><span>پورت عمومی روی سرور ایران</span><input type="number" name="public_port" min="1" max="65535" value="' + S.esc(t.public_port || '') + '" placeholder="خالی = انتخاب خودکار پورت آزاد"><small class="hint">کاربران به این پورت روی آی‌پی سرور ایران وصل می‌شوند. خالی بگذارید تا اولین پورت آزاد روی سرور ایران خودکار انتخاب شود (بدون تداخل با پنل، عامل نود یا تونل‌های دیگر).</small></label>' +
       '<label class="field" id="tf-row-control"><span>پورت کنترل تونل (GRE)</span><input type="number" name="control_port" min="1" max="65535" value="' + S.esc(t.control_port || '') + '" placeholder="خالی = تخصیص خودکار از ۷۱۰۰"><small class="hint">فقط روی لینک GRE استفاده می‌شود و از اینترنت عمومی در دسترس نیست.</small></label>' +
       '<label class="field" id="tf-row-targethost"><span>آدرس سرویس مقصد (روی سرور خارج)</span><input type="text" name="target_host" class="ltr" value="' + S.esc(t.target_host || '') + '" placeholder="127.0.0.1"><small class="hint" id="tf-hint-targethost"></small></label>' +
       '<label class="field" id="tf-row-targetport"><span id="tf-lbl-targetport">پورت سرویس مقصد *</span><input type="number" name="target_port" min="1" max="65535" value="' + S.esc(t.target_port || '') + '" placeholder="مثلاً 443"><small class="hint" id="tf-hint-targetport"></small></label>' +
@@ -265,7 +297,96 @@
         var servicePort = form.querySelector('input[name="service_port"]');
         var serviceHost = form.querySelector('input[name="service_host"]');
         var sarabPaths = form.querySelector('textarea[name="sarab_paths"]');
+        var inboundSel = form.querySelector('select[name="inbound_id"]');
+        var inboundRow = form.querySelector('#tf-row-inbound');
+        var inboundHint = form.querySelector('#tf-hint-inbound');
+        var sniInput = form.querySelector('input[name="server_name"]');
         var lastEngine = engineSel.value;
+        var xuiInbounds = [];
+        var xuiInboundsLoaded = false;
+        var xuiInboundsError = '';
+        var selectedInboundID = '';
+        if (isEdit && existing.engine === 'xray' && existing.engine_config &&
+            existing.engine_config.xui_inbound_selected && existing.engine_config.xui_inbound_id) {
+          selectedInboundID = String(existing.engine_config.xui_inbound_id);
+        }
+
+        function inboundByID(id) {
+          if (!id) return null;
+          for (var i = 0; i < xuiInbounds.length; i++) {
+            if (String(xuiInbounds[i].meta.id) === String(id)) return xuiInbounds[i];
+          }
+          return null;
+        }
+
+        function fillInboundOptions() {
+          if (!inboundSel) return;
+          var opts = '<option value="">حالت خودکار — ساخت/مدیریت اینباند مستقل توسط پنل</option>';
+          var found = false;
+          xuiInbounds.forEach(function (item) {
+            var m = item.meta;
+            var label = '#' + m.id + ' — ' + (m.remark || ('اینباند ' + m.id)) + ' — پورت ' + m.port + ' — ' + m.network.toUpperCase() + (m.supported ? '' : ' (فقط VLESS + REALITY پشتیبانی می‌شود)');
+            if (String(m.id) === String(selectedInboundID)) found = true;
+            opts += '<option value="' + S.esc(m.id) + '"' + (String(m.id) === String(selectedInboundID) ? ' selected' : '') + (m.supported ? '' : ' disabled') + '>' + S.esc(label) + '</option>';
+          });
+          if (selectedInboundID && !found) {
+            var fallbackLabel = '#' + selectedInboundID + ' — اینباند انتخاب‌شده (در پنل یافت نشد)';
+            opts += '<option value="' + S.esc(selectedInboundID) + '" selected>' + S.esc(fallbackLabel) + '</option>';
+          }
+          inboundSel.innerHTML = opts;
+          inboundSel.value = selectedInboundID;
+        }
+
+        function setInboundHint() {
+          if (!inboundHint) return;
+          if (xuiInboundsError) {
+            inboundHint.textContent = 'دریافت فهرست اینباندهای x-ui / 3x-ui ناموفق بود (' + xuiInboundsError + '). اتصال پنل x-ui را در تنظیمات بررسی کنید یا حالت خودکار را انتخاب کنید.';
+            return;
+          }
+          if (!xuiInboundsLoaded) {
+            inboundHint.textContent = 'در حال دریافت فهرست اینباندهای x-ui / 3x-ui…';
+            return;
+          }
+          if (!xuiInbounds.length) {
+            inboundHint.textContent = 'هیچ اینباند VLESS + REALITY در پنل x-ui / 3x-ui یافت نشد. ابتدا در صفحهٔ «پنل x-ui / 3x-ui» یک اینباند بسازید یا حالت خودکار را انتخاب کنید.';
+            return;
+          }
+          inboundHint.textContent = 'اینباند ساخته‌شده در پنل x-ui / 3x-ui را انتخاب کنید تا تونل بدون ساخت اینباند جدید به همان وصل شود (پورت، کلیدها، SNI و نوع TCP/XHTTP از همان اینباند خوانده می‌شود). خالی = ساخت خودکار اینباند جدید.';
+        }
+
+        function applySelectedInbound() {
+          var item = inboundByID(inboundSel ? inboundSel.value : '');
+          if (!item) { syncDirect(); return; }
+          var m = item.meta;
+          if (m.port) targetPort.value = String(m.port);
+          if (sniInput && m.sni) sniInput.value = m.sni;
+          if (flowSel) flowSel.value = m.xhttp ? 'none' : (m.flow || 'xtls-rprx-vision');
+          if (directChk && !m.xhttp) directChk.checked = false;
+          syncDirect();
+        }
+
+        function loadInbounds() {
+          if (xuiInboundsLoaded || loadInbounds.pending) return;
+          loadInbounds.pending = true;
+          if (inboundHint) inboundHint.textContent = 'در حال دریافت فهرست اینباندهای x-ui / 3x-ui…';
+          S.api('/xui/inbounds').then(function (r) {
+            loadInbounds.pending = false;
+            xuiInbounds = ((r && r.inbounds) || []).map(function (inb) {
+              return { raw: inb, meta: parseInboundMeta(inb) };
+            });
+            xuiInboundsLoaded = true;
+            xuiInboundsError = '';
+            fillInboundOptions();
+            setInboundHint();
+            applySelectedInbound();
+          }, function (e) {
+            loadInbounds.pending = false;
+            xuiInboundsLoaded = true;
+            xuiInboundsError = (e && e.message) ? e.message : 'خطای اتصال';
+            fillInboundOptions();
+            setInboundHint();
+          });
+        }
 
         function allowedProtocols(engine) {
           return (engine === 'xray' || engine === 'gre-link' || engine === 'sarab') ? ['tcp'] : ['tcp', 'udp'];
@@ -290,23 +411,33 @@
         function syncDirect() {
           var engine = engineSel.value;
           var xrayEngine = engine === 'xray';
-          var direct = !!(xrayEngine && directChk && directChk.checked);
+          var selectedItem = inboundSel ? inboundByID(inboundSel.value) : null;
+          var selectedTCP = !!(selectedItem && selectedItem.meta && !selectedItem.meta.xhttp);
+          var selectedXHTTP = !!(selectedItem && selectedItem.meta && selectedItem.meta.xhttp);
+          var direct = !!(xrayEngine && !selectedTCP && directChk && directChk.checked);
           var flowRow = form.querySelector('#tf-row-flow');
-          if (flowRow) flowRow.style.display = (xrayEngine && !direct) ? '' : 'none';
-          if (flowSel) flowSel.disabled = (xrayEngine && direct);
+          if (flowRow) flowRow.style.display = (xrayEngine && !direct && !selectedXHTTP) ? '' : 'none';
+          if (flowSel) flowSel.disabled = (xrayEngine && (direct || selectedXHTTP));
           if (directChk) {
-            directChk.disabled = !xrayEngine;
-            if (!xrayEngine) directChk.checked = false;
+            directChk.disabled = !xrayEngine || selectedTCP;
+            if (!xrayEngine || selectedTCP) directChk.checked = false;
           }
+          if (inboundRow) inboundRow.style.display = xrayEngine ? '' : 'none';
           var directLabel = form.querySelector('#tf-direct-label');
           var directHint = form.querySelector('#tf-hint-direct');
           var directNew = form.querySelector('#tf-direct-new');
-          if (directLabel) directLabel.textContent = xrayEngine ? 'فعال‌سازی دانلود مستقیم با XHTTP + REALITY' : 'فقط برای تونل Xray (VLESS + REALITY) قابل فعال‌سازی است';
-          if (directHint) directHint.textContent = xrayEngine
-            ? 'آپلود از ایران می‌رود و دانلود مستقیم از IP عمومی سرور خارج روی پورت Xray می‌آید. پورت Xray روی سرور خارج باید در فایروال باز باشد؛ کاربر آدرس سرور خارج را می‌بیند و یک لینک یدک از ایران هم ساخته می‌شود.'
-            : (isEdit
+          if (directLabel) directLabel.textContent = (!xrayEngine)
+            ? 'فقط برای تونل Xray (VLESS + REALITY) قابل فعال‌سازی است'
+            : (selectedTCP ? 'اینباند انتخاب‌شده TCP است؛ دانلود مستقیم غیرفعال شد' : 'فعال‌سازی دانلود مستقیم با XHTTP + REALITY');
+          if (directHint) directHint.textContent = !xrayEngine
+            ? (isEdit
               ? 'این تونل با موتور ' + S.engineLabel(engine) + ' ساخته شده و همهٔ ترافیک آن از ایران عبور می‌کند؛ دانلود مستقیم فقط در تونل Xray با XHTTP + REALITY پشتیبانی می‌شود. موتور پس از ساخت قابل تغییر نیست، بنابراین برای دانلود مستقیم یک تونل جدید با موتور Xray بسازید.'
-              : 'این موتور همهٔ ترافیک را از ایران عبور می‌دهد و دانلود مستقیم ندارد. برای فعال‌کردن دانلود مستقیم، موتور تونل را Xray (VLESS + REALITY) انتخاب کنید.');
+              : 'این موتور همهٔ ترافیک را از ایران عبور می‌دهد و دانلود مستقیم ندارد. برای فعال‌کردن دانلود مستقیم، موتور تونل را Xray (VLESS + REALITY) انتخاب کنید.')
+            : (selectedTCP
+              ? 'اینباند انتخاب‌شده از نوع TCP + REALITY است و دانلود مستقیم فقط با ترنسپورت XHTTP ممکن است؛ بنابراین برای این تونل غیرفعال شد و همهٔ ترافیک از ایران عبور می‌کند.'
+              : (selectedXHTTP
+                ? 'اینباند انتخاب‌شده از نوع XHTTP + REALITY است. با فعال کردن دانلود مستقیم، تنظیمات downloadSettings و externalProxy ایران روی همان اینباند اعمال می‌شود تا آپلود از ایران و دانلود مستقیم از IP عمومی سرور خارج انجام شود.'
+                : 'آپلود از ایران می‌رود و دانلود مستقیم از IP عمومی سرور خارج روی پورت Xray می‌آید. پورت Xray روی سرور خارج باید در فایروال باز باشد؛ کاربر آدرس سرور خارج را می‌بیند و یک لینک یدک از ایران هم ساخته می‌شود.'));
           if (directNew) {
             if (xrayEngine) {
               directNew.style.display = 'none';
@@ -318,7 +449,10 @@
           if (!xrayEngine) return;
           var lbl = form.querySelector('#tf-lbl-targetport');
           var hintPort = form.querySelector('#tf-hint-targetport');
-          if (direct) {
+          if (selectedItem && selectedItem.meta) {
+            lbl.textContent = 'پورت اینباند انتخاب‌شده روی سرور خارج';
+            hintPort.textContent = 'پورت #' + selectedItem.meta.port + ' از اینباند «' + (selectedItem.meta.remark || ('#' + selectedItem.meta.id)) + '» در پنل x-ui / 3x-ui خوانده می‌شود و هنگام اعمال تونل همان مقدار استفاده می‌شود.';
+          } else if (direct) {
             lbl.textContent = 'پورت XHTTP روی سرور خارج (دانلود مستقیم) *';
             hintPort.textContent = 'Xray روی 0.0.0.0 این پورت گوش می‌دهد؛ هم برای رله ایران و هم برای دانلود مستقیم استفاده می‌شود و باید در فایروال محلی و ابری سرور خارج باز باشد (پیش‌فرض 10443).';
           } else {
@@ -339,7 +473,13 @@
           var show = function (id, on) { var el = form.querySelector('#' + id); if (el) el.style.display = on ? '' : 'none'; };
           show('tf-row-transport', engine === 'backhaul');
           show('tf-row-sni', engine === 'xray');
+          show('tf-row-inbound', engine === 'xray');
           show('tf-row-flow', engine === 'xray');
+          if (engine === 'xray') {
+            fillInboundOptions();
+            setInboundHint();
+            loadInbounds();
+          }
           show('tf-row-control', engine === 'gre-frp' || engine === 'backhaul');
           show('tf-row-targethost', engine !== 'xray' && engine !== 'sarab');
           show('tf-row-serviceport', engine === 'sarab');
@@ -402,6 +542,25 @@
           if (transportSel.value === 'udp' && protoSel.value !== 'udp') protoSel.value = 'udp';
         });
         if (directChk) directChk.addEventListener('change', syncDirect);
+        if (inboundSel) inboundSel.addEventListener('change', function () {
+          selectedInboundID = inboundSel.value || '';
+          applySelectedInbound();
+        });
+        // If an existing inbound was already selected (edit mode), reflect its
+        // port/SNI even before the full panel list finishes loading.
+        if (isEdit && selectedInboundID && existing.engine_config) {
+          var existingInb = {
+            meta: {
+              id: String(existing.engine_config.xui_inbound_id), port: existing.target_port,
+              remark: existing.engine_config.xui_inbound_remark || '',
+              network: existing.engine_config.xhttp ? 'xhttp' : 'tcp',
+              xhttp: !!existing.engine_config.xhttp, supported: true,
+              sni: existing.engine_config.server_name || '', flow: existing.engine_config.flow || ''
+            }
+          };
+          // Only used until the real panel list arrives.
+          if (!inboundByID(existingInb.meta.id)) xuiInbounds.push(existingInb);
+        }
         var directNewBtn = form.querySelector('#tf-direct-new');
         if (directNewBtn) directNewBtn.addEventListener('click', function () {
           if (isEdit) {
@@ -443,10 +602,21 @@
           if (engine === 'backhaul') {
             payload.engine_config = { transport: transportSel ? transportSel.value : 'tcp' };
           } else if (engine === 'xray') {
+            var chosenInbound = inboundByID(inboundSel ? inboundSel.value : '');
+            var chosenInboundID = inboundSel && inboundSel.value ? parseInt(inboundSel.value, 10) || 0 : 0;
+            if (chosenInboundID > 0 && !chosenInbound) {
+              errBox.textContent = 'اینباند انتخاب‌شده در پنل x-ui / 3x-ui پیدا نشد؛ حالت خودکار را انتخاب کنید یا اتصال پنل را بررسی کنید.';
+              errBox.hidden = false; return;
+            }
+            if (chosenInbound && !chosenInbound.meta.supported) {
+              errBox.textContent = 'فقط اینباندهای VLESS + REALITY با ترنسپورت TCP یا XHTTP برای تونل Xray پشتیبانی می‌شوند.';
+              errBox.hidden = false; return;
+            }
             payload.engine_config = {
               server_name: String(fd.get('server_name') || '').trim(),
               flow: String(fd.get('flow') || ''),
-              direct_download: !!(directChk && directChk.checked)
+              direct_download: !!(directChk && directChk.checked),
+              inbound_id: chosenInboundID
             };
           } else if (engine === 'sarab') {
             payload.engine_config = {
@@ -457,7 +627,7 @@
           }
           if (!payload.name) { errBox.textContent = 'نام تونل را وارد کنید.'; errBox.hidden = false; return; }
           if (!payload.node_id) { errBox.textContent = 'سرور خارجی را انتخاب کنید.'; errBox.hidden = false; return; }
-          if (!(payload.public_port >= 1 && payload.public_port <= 65535)) { errBox.textContent = 'پورت عمومی باید بین ۱ تا ۶۵۵۳۵ باشد.'; errBox.hidden = false; return; }
+          if (payload.public_port !== 0 && !(payload.public_port >= 1 && payload.public_port <= 65535)) { errBox.textContent = 'پورت عمومی باید بین ۱ تا ۶۵۵۳۵ باشد یا خالی بماند تا خودکار انتخاب شود.'; errBox.hidden = false; return; }
           if (engine !== 'xray' && !(payload.target_port >= 1 && payload.target_port <= 65535)) { errBox.textContent = engine === 'sarab' ? 'پورت ورودی سراب روی سرور خارج را وارد کنید.' : 'پورت سرویس مقصد را وارد کنید.'; errBox.hidden = false; return; }
           if (engine === 'sarab') {
             if (!(payload.engine_config.service_port >= 1 && payload.engine_config.service_port <= 65535)) { errBox.textContent = 'پورت سرویس مقصد روی سرور خارج (service_port) را وارد کنید.'; errBox.hidden = false; return; }
