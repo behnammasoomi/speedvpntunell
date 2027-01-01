@@ -1331,13 +1331,14 @@ func TestPanelGREKeyPerServer(t *testing.T) {
 		return greKey(resp.obj(t)["tunnel"].(map[string]any))
 	}
 
-	// First tunnel to node1 keeps key 0 (no GRE key).
+	// Every tunnel always gets a positive unique GRE key; an unkeyed (0)
+	// tunnel conflicts with keyed tunnels sharing the same endpoints on Linux.
 	resp := create(map[string]any{"name": "T1", "node_id": node1, "public_port": 3001})
 	expectStatus(t, "create T1", resp, http.StatusCreated)
 	t1 := resp.obj(t)["tunnel"].(map[string]any)
 	t1ID := t1["id"].(string)
-	if greKey(t1) != 0 {
-		t.Fatalf("first tunnel gre_key = %d, want 0", greKey(t1))
+	if greKey(t1) != 1 {
+		t.Fatalf("first tunnel gre_key = %d, want 1", greKey(t1))
 	}
 
 	// Second and third tunnels to the same node automatically get free keys.
@@ -1345,19 +1346,19 @@ func TestPanelGREKeyPerServer(t *testing.T) {
 	expectStatus(t, "create T2", resp, http.StatusCreated)
 	t2 := resp.obj(t)["tunnel"].(map[string]any)
 	t2ID := t2["id"].(string)
-	if greKey(t2) != 1 {
-		t.Fatalf("second tunnel gre_key = %d, want 1", greKey(t2))
+	if greKey(t2) != 2 {
+		t.Fatalf("second tunnel gre_key = %d, want 2", greKey(t2))
 	}
 	resp = create(map[string]any{"name": "T3", "node_id": node1, "public_port": 3003})
 	expectStatus(t, "create T3", resp, http.StatusCreated)
-	if k := tunKey(resp); k != 2 {
-		t.Fatalf("third tunnel gre_key = %d, want 2", k)
+	if k := tunKey(resp); k != 3 {
+		t.Fatalf("third tunnel gre_key = %d, want 3", k)
 	}
 
 	// Explicit duplicate key on the same foreign server is rejected clearly.
-	resp = create(map[string]any{"name": "T4", "node_id": node1, "public_port": 3004, "gre_key": 1})
+	resp = create(map[string]any{"name": "T4", "node_id": node1, "public_port": 3004, "gre_key": 2})
 	expectStatus(t, "duplicate gre key", resp, http.StatusBadRequest)
-	expectErrMsg(t, "duplicate gre key", resp, "کلید GRE 1")
+	expectErrMsg(t, "duplicate gre key", resp, "کلید GRE 2")
 
 	// Explicit unique key is kept.
 	resp = create(map[string]any{"name": "T5", "node_id": node1, "public_port": 3005, "gre_key": 42})
@@ -1367,16 +1368,17 @@ func TestPanelGREKeyPerServer(t *testing.T) {
 	}
 
 	// A different node has different public endpoints, so the same explicit key
-	// is allowed and a blank key stays 0.
+	// is allowed and a blank key gets its own positive key.
 	resp = create(map[string]any{"name": "T6", "node_id": node2, "public_port": 3006, "gre_key": 42})
 	expectStatus(t, "other node explicit key", resp, http.StatusCreated)
 	resp = create(map[string]any{"name": "T7", "node_id": node2, "public_port": 3007})
 	expectStatus(t, "other node blank key", resp, http.StatusCreated)
-	if k := tunKey(resp); k != 0 {
-		t.Fatalf("other node blank gre_key = %d, want 0", k)
+	if k := tunKey(resp); k != 1 {
+		t.Fatalf("other node blank gre_key = %d, want 1", k)
 	}
 
-	// Editing the first tunnel (key 0) keeps 0 because no sibling uses key 0.
+	// Editing the first tunnel with a blank key re-allocates the smallest free
+	// positive key on the same server (key 1 is free because T1 itself is excluded).
 	update := func(id string, body map[string]any) apiResp {
 		t.Helper()
 		req := map[string]any{
@@ -1390,20 +1392,19 @@ func TestPanelGREKeyPerServer(t *testing.T) {
 	}
 	resp = update(t1ID, map[string]any{"name": "T1 renamed", "node_id": node1, "public_port": 3001})
 	expectStatus(t, "update T1", resp, http.StatusOK)
-	if k := tunKey(resp); k != 0 {
-		t.Fatalf("updated T1 gre_key = %d, want 0", k)
+	if k := tunKey(resp); k != 1 {
+		t.Fatalf("updated T1 gre_key = %d, want 1", k)
 	}
 
-	// Legacy state: two tunnels on the same node saved with key 0 (the broken
-	// setup that caused "File exists"). Saving T2 with a blank key must pick a
-	// free key now that sibling T1 still holds key 0.
+	// Legacy state: a tunnel saved with key 0 on a server that already has
+	// keyed tunnels. Saving with a blank key must pick a free positive key now.
 	if _, ok := p.store.UpdateTunnel(t2ID, func(tun *model.Tunnel) { tun.GreKey = 0 }); !ok {
 		t.Fatal("seed legacy gre_key: tunnel not found")
 	}
 	resp = update(t2ID, map[string]any{"name": "T2 healed", "node_id": node1, "public_port": 3002})
 	expectStatus(t, "update T2 legacy", resp, http.StatusOK)
-	if k := tunKey(resp); k != 1 {
-		t.Fatalf("healed T2 gre_key = %d, want 1", k)
+	if k := tunKey(resp); k != 2 {
+		t.Fatalf("healed T2 gre_key = %d, want 2", k)
 	}
 
 	// Reserved kernel names are refused as manual interface names.

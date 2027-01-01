@@ -829,25 +829,25 @@ func (s *Server) prepareTunnel(base model.Tunnel, in tunnelInput, creating bool)
 	t.GreLocalIP = local
 	t.GreRemoteIP = remote
 
-	// GRE keys must be unique per foreign server: the Linux GRE driver keys
-	// tunnels by (local public IP, remote public IP, GRE key) and refuses a
-	// second interface with the same tuple ("add tunnel ... File exists").
-	// A blank key (0) is auto-assigned when another tunnel to the same server
-	// already uses key 0; an explicit duplicate key is rejected.
-	var sameServer []model.Tunnel
-	for _, o := range siblings {
-		if s.sameGREEndpoints(o, t) {
-			sameServer = append(sameServer, o)
+	// GRE keys must be unique per foreign server and should always be a
+	// positive key: the Linux GRE driver keys tunnels by (local public IP,
+	// remote public IP, GRE key) and mixing an unkeyed tunnel (key 0) with a
+	// keyed tunnel (or reusing a key) can fail with "add tunnel ... File
+	// exists". New tunnels therefore always receive a positive free key.
+	if tunnelRequiresGRE(t) {
+		var sameServer []model.Tunnel
+		for _, o := range siblings {
+			if tunnelRequiresGRE(o) && s.sameGREEndpoints(o, t) {
+				sameServer = append(sameServer, o)
+			}
 		}
-	}
-	if t.GreKey == 0 {
-		if len(sameServer) > 0 {
+		if t.GreKey == 0 {
 			t.GreKey = allocateGREKey(sameServer)
-		}
-	} else {
-		for _, o := range sameServer {
-			if o.GreKey == t.GreKey {
-				return t, fmt.Errorf("کلید GRE %d قبلاً توسط تونل «%s» روی همین سرور خارج استفاده شده است؛ کلید دیگری وارد کنید یا خالی بگذارید تا خودکار انتخاب شود", t.GreKey, o.Name)
+		} else {
+			for _, o := range sameServer {
+				if o.GreKey == t.GreKey {
+					return t, fmt.Errorf("کلید GRE %d قبلاً توسط تونل «%s» روی همین سرور خارج استفاده شده است؛ کلید دیگری وارد کنید یا خالی بگذارید تا خودکار انتخاب شود", t.GreKey, o.Name)
+				}
 			}
 		}
 	}
@@ -919,22 +919,23 @@ func (s *Server) sameGREEndpoints(a, b model.Tunnel) bool {
 	return ipa != "" && ipa == ipb
 }
 
-// allocateGREKey picks a GRE key that is not used by any of the sibling
-// tunnels to the same server. Zero (no GRE key) is kept when it is free.
+// allocateGREKey picks the smallest positive GRE key not used by any of the
+// sibling tunnels to the same server. Key 0 (no key) is never assigned
+// automatically because an unkeyed tunnel conflicts with keyed tunnels that
+// share the same public endpoints on Linux.
 func allocateGREKey(siblings []model.Tunnel) int {
 	used := make(map[int]bool, len(siblings))
 	for _, o := range siblings {
-		used[o.GreKey] = true
-	}
-	if !used[0] {
-		return 0
+		if o.GreKey > 0 {
+			used[o.GreKey] = true
+		}
 	}
 	for k := 1; k <= maxAutoGreKey; k++ {
 		if !used[k] {
 			return k
 		}
 	}
-	return 0
+	return 1
 }
 
 // allocatePublicPort returns the first free TCP port on the Iran hub for a

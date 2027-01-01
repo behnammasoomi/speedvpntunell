@@ -169,7 +169,8 @@
     globe: '<circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3c3 3.5 3 14 0 18M12 3c-3 3.5-3 14 0 18"/>',
     shield: '<path d="M12 3l8 3v6c0 5-3.5 8-8 9-4.5-1-8-4-8-9V6z"/><path d="M9 12l2 2 4-4"/>',
     upload: '<path d="M12 16V4M7 9l5-5 5 5M4 20h16"/>',
-    download: '<path d="M12 4v12M7 11l5 5 5-5M4 20h16"/>'
+    download: '<path d="M12 4v12M7 11l5 5 5-5M4 20h16"/>',
+    wrench: '<path d="M14.7 6.3a4 4 0 0 0-5.4 5.4L3 18v3h3l6.3-6.3a4 4 0 0 0 5.4-5.4l-2.5 2.5-2.5-2.5 2.5-2.5z"/>'
   };
 
   function icon(name, cls) {

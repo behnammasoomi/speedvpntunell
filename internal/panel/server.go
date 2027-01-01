@@ -68,6 +68,10 @@ type Server struct {
 	opMu     sync.Mutex
 	updateMu sync.Mutex
 
+	// auto-repair job state (see repair.go)
+	repairMu  sync.Mutex
+	repairJob *repairJob
+
 	// background health state
 	healthMu       sync.Mutex
 	lastNotify     map[string]time.Time
@@ -335,6 +339,8 @@ func (s *Server) apiHandler() http.Handler {
 
 	mux.HandleFunc("GET /api/tunnels", s.requireAuth(s.handleTunnelsList))
 	mux.HandleFunc("POST /api/tunnels", s.requireAuth(s.handleTunnelCreate))
+	mux.HandleFunc("GET /api/tunnels/repair", s.requireAuth(s.handleTunnelRepairStatus))
+	mux.HandleFunc("POST /api/tunnels/repair", s.requireAuth(s.handleTunnelRepairStart))
 	mux.HandleFunc("GET /api/tunnels/{id}", s.requireAuth(s.handleTunnelGet))
 	mux.HandleFunc("PUT /api/tunnels/{id}", s.requireAuth(s.handleTunnelUpdate))
 	mux.HandleFunc("DELETE /api/tunnels/{id}", s.requireAuth(s.handleTunnelDelete))

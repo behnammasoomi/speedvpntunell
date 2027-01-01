@@ -4,6 +4,8 @@
   var S = window.SVP;
   var P = S.pages;
   var timer = null;
+  var repairTimer = null;
+  var repairStop = null;
 
   var ENGINE_HINTS = {
     'gre-frp': 'GRE بین دو سرور + FRP (frps روی ایران، frpc روی خارج). پورت عمومی ایران به سرویس مقصد روی سرور خارج متصل می‌شود. مناسب اکثر سرویس‌های TCP/UDP.',
@@ -653,6 +655,61 @@
     });
   }
 
+  function repairIssueHtml(is) {
+    is = is || {};
+    var fixed = is.fixed === true;
+    return '<div class="card compact" style="margin-bottom:8px">' +
+      '<div style="display:flex;justify-content:space-between;gap:8px;align-items:center;flex-wrap:wrap">' +
+      '<strong>' + S.esc(is.tunnel_name || 'عمومی') + '</strong>' +
+      '<span class="badge ' + (fixed ? 'ok' : 'err') + '">' + (fixed ? 'برطرف شد' : 'نیاز به اقدام') + '</span>' +
+      '</div>' +
+      '<div class="small" style="margin-top:6px;line-height:1.8">' + S.esc(is.message || '') + '</div>' +
+      (is.action ? '<div class="form-note">' + S.esc(is.action) + '</div>' : '') +
+      '</div>';
+  }
+
+  function repairOutcomeHtml(o) {
+    o = o || {};
+    var ok = o.ok === true;
+    return '<div class="card compact" style="margin-bottom:8px">' +
+      '<div style="display:flex;justify-content:space-between;gap:8px;align-items:center;flex-wrap:wrap">' +
+      '<strong>' + S.esc(o.tunnel_name || '') + '</strong>' +
+      '<span class="badge ' + (ok ? 'ok' : 'err') + '">' + (ok ? 'فعال' : 'ناموفق') + '</span>' +
+      '</div>' +
+      (o.message ? '<div class="small" style="margin-top:6px;line-height:1.8">' + S.esc(o.message) + '</div>' : '') +
+      (o.warnings && o.warnings.length ? '<div class="form-note">' + o.warnings.map(S.esc).join('<br>') + '</div>' : '') +
+      '</div>';
+  }
+
+  function repairBodyHtml(job) {
+    job = job || {};
+    var issues = job.issues || [];
+    var outcomes = job.outcomes || [];
+    if (job.running) {
+      var seen = issues.length ? '<p class="muted small">' + S.num(String(issues.length)) + ' مورد تا این لحظه شناسایی شد…</p>' : '';
+      return '<div class="boot-screen" style="min-height:150px"><div class="spinner"></div>' +
+        '<p>' + S.esc(job.step || 'در حال بررسی…') + '</p>' + seen + '</div>';
+    }
+    var remaining = job.remaining_count || 0;
+    var html = '<div class="banner ' + (remaining ? '' : 'info') + '"><span class="b-ico">' + (remaining ? '⚠' : '✓') + '</span>' +
+      '<div>' + S.esc(job.message || (remaining ? 'بعضی مشکلات نیاز به اقدام دستی دارند.' : 'بررسی کامل شد.')) + '</div></div>';
+    if (issues.length) {
+      html += '<h4 style="margin:12px 0 8px">مشکلات شناسایی‌شده</h4>' +
+        '<div class="small muted" style="margin-bottom:8px">' +
+        S.num(String(job.fixed_count || 0)) + ' مورد به‌صورت خودکار برطرف شد' +
+        (remaining ? ' و ' + S.num(String(remaining)) + ' مورد نیاز به اقدام شما دارد.' : '.') + '</div>' +
+        issues.map(repairIssueHtml).join('');
+    }
+    if (outcomes.length) {
+      html += '<h4 style="margin:14px 0 8px">نتیجهٔ اعمال تونل‌ها</h4>' + outcomes.map(repairOutcomeHtml).join('');
+    }
+    if (!issues.length && !outcomes.length) {
+      html += '<p class="muted">مشکلی پیدا نشد.</p>';
+    }
+    html += '<div class="modal-foot"><button type="button" class="btn btn-primary" data-repair-close>بستن</button></div>';
+    return html;
+  }
+
   function reportApply(res, warnings) {
     if (warnings && warnings.length) {
       warnings.forEach(function (w) { S.toast('هشدار: ' + w, 'warn', 8000); });
@@ -673,6 +730,7 @@
 
       function draw() {
         var head = S.pageHead('تونل‌ها', 'هر تونل پورت عمومی سرور ایران را از طریق GRE به سرویس مقصد روی سرور خارج متصل می‌کند؛ در حالت عادی آپلود و دانلود از همین تونل عبور می‌کنند و در Xray با «دانلود مستقیم» فقط آپلود از ایران می‌رود و دانلود مستقیم از سرور خارج می‌آید.',
+          '<button type="button" class="btn btn-success" data-action="repair">' + S.icon('wrench') + ' رفع خودکار مشکلات</button>' +
           '<button type="button" class="btn btn-primary" data-action="new">' + S.icon('plus') + ' تونل جدید</button>');
         var body;
         if (!tunnels.length) {
@@ -700,6 +758,68 @@
         });
       }
 
+      function runRepair(btn) {
+        var stopped = false;
+        if (btn) S.busy(btn, true, 'در حال رفع مشکلات…');
+        repairStop = function () {
+          stopped = true;
+          if (repairTimer) clearTimeout(repairTimer);
+          repairTimer = null;
+        };
+        var wrap = S.modal({
+          title: 'رفع خودکار مشکلات تونل‌ها',
+          wide: true,
+          body: repairBodyHtml({ running: true, step: 'در حال شروع بررسی…', issues: [] }),
+          onClose: function () {
+            if (repairStop) repairStop();
+            if (btn) S.busy(btn, false);
+          }
+        });
+        if (wrap) {
+          wrap.addEventListener('click', function (ev) {
+            var c = ev.target && ev.target.closest ? ev.target.closest('[data-repair-close]') : null;
+            if (c) S.closeModal(false);
+          });
+        }
+        function paint(job) {
+          if (stopped || !wrap) return;
+          var body = wrap.querySelector('.modal-body');
+          if (body) body.innerHTML = repairBodyHtml(job || { running: true, step: 'در حال بررسی…', issues: [] });
+        }
+        function poll() {
+          if (stopped || !alive) return;
+          S.api('/tunnels/repair', {}).then(function (res) {
+            if (stopped || !alive) return;
+            var job = res && res.repair;
+            paint(job);
+            if (job && job.running) {
+              repairTimer = setTimeout(poll, 800);
+            } else {
+              if (btn) S.busy(btn, false);
+              if (job) S.toast(job.message || 'بررسی کامل شد.', job.remaining_count ? 'warn' : 'ok', 9000);
+              load(false);
+            }
+          }, function (e) {
+            if (stopped || !alive) return;
+            paint({ running: false, issues: [], outcomes: [], fixed_count: 0, remaining_count: 1,
+              message: 'دریافت نتیجهٔ رفع مشکلات ناموفق بود: ' + (e.message || 'خطای نامشخص') });
+            if (btn) S.busy(btn, false);
+          });
+        }
+        S.api('/tunnels/repair', { method: 'POST', body: {} }).then(function (res) {
+          if (stopped || !alive) return;
+          var job = res && res.repair;
+          paint(job);
+          repairTimer = setTimeout(poll, 500);
+        }, function (e) {
+          if (stopped || !alive) return;
+          paint({ running: false, issues: [], outcomes: [], fixed_count: 0, remaining_count: 1,
+            message: 'شروع رفع خودکار مشکلات ناموفق بود: ' + (e.message || 'خطای نامشخص') });
+          if (btn) S.busy(btn, false);
+          S.toast(e.message || 'شروع رفع خودکار مشکلات ناموفق بود', 'err', 9000);
+        });
+      }
+
       root.onclick = function (ev) {
         var t = ev.target;
         if (!t || !t.closest) return;
@@ -707,6 +827,10 @@
         if (!btn) return;
         var action = btn.getAttribute('data-action');
         var id = btn.getAttribute('data-id');
+        if (action === 'repair') {
+          runRepair(btn);
+          return;
+        }
         if (action === 'new') {
           openTunnelForm(null, nodes, function (res) {
             reportApply(res && res.apply, null);
@@ -769,6 +893,7 @@
 
       this.destroy = function () {
         alive = false;
+        if (repairStop) repairStop();
         if (timer) clearInterval(timer);
         timer = null;
         root.onclick = null;
