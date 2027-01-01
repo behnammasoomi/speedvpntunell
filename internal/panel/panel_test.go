@@ -310,18 +310,28 @@ func TestPanelSetupFlowAndEmbeddedAssets(t *testing.T) {
 	if code != http.StatusOK || !strings.Contains(body, `id="app"`) || !strings.Contains(body, `dir="rtl"`) {
 		t.Fatalf("app page broken: %d", code)
 	}
+	if !strings.Contains(body, "/panel/static/page-tunnels.js?v="+version.Version) {
+		t.Fatalf("app page does not version page-tunnels.js for cache busting")
+	}
 	assetRe := regexp.MustCompile(`(?:src|href)="(/panel/static/[^"#]+)"`)
 	matches := assetRe.FindAllStringSubmatch(body, -1)
 	if len(matches) < 8 {
 		t.Fatalf("expected all static assets referenced, found %d", len(matches))
 	}
 	for _, mt := range matches {
+		if !strings.Contains(mt[1], "?v=") {
+			t.Errorf("asset %s is not versioned for cache busting", mt[1])
+		}
 		code, asset, hdr := p.rawGet(mt[1], false)
 		if code != http.StatusOK || len(asset) == 0 {
 			t.Errorf("asset %s not served: %d", mt[1], code)
 		}
-		if strings.HasSuffix(mt[1], ".js") && !strings.Contains(hdr.Get("Content-Type"), "javascript") {
+		assetPath := strings.SplitN(mt[1], "?", 2)[0]
+		if strings.HasSuffix(assetPath, ".js") && !strings.Contains(hdr.Get("Content-Type"), "javascript") {
 			t.Errorf("asset %s has unexpected content type %q", mt[1], hdr.Get("Content-Type"))
+		}
+		if cc := hdr.Get("Cache-Control"); !strings.Contains(cc, "no-cache") {
+			t.Errorf("asset %s has non-revalidating Cache-Control %q", mt[1], cc)
 		}
 	}
 	// Unknown API paths return JSON 404, not the SPA shell.

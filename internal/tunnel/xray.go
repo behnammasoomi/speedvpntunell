@@ -106,7 +106,7 @@ func (e *XrayEngine) Apply(ctx context.Context, env Env, in ApplyInput) (string,
 			if !DirectDownload(t) {
 				probeAddr = net.JoinHostPort(in.NodeGreIP, strconv.Itoa(t.TargetPort))
 			}
-			if err := waitXrayListening(ctx, env, key, probeAddr, logPath, 3*time.Second); err != nil {
+			if err := waitProcListening(ctx, env, key, probeAddr, logPath, 3*time.Second); err != nil {
 				env.Procs.Stop(key)
 				return "", err
 			}
@@ -124,6 +124,9 @@ func (e *XrayEngine) Apply(ctx context.Context, env Env, in ApplyInput) (string,
 	listen := "0.0.0.0:" + strconv.Itoa(t.PublicPort)
 	target := net.JoinHostPort(in.NodeGreIP, strconv.Itoa(t.TargetPort))
 	if err := env.Relays.Ensure(relayKey, listen, target); err != nil {
+		if strings.Contains(strings.ToLower(err.Error()), "address already in use") {
+			return "", fmt.Errorf("پورت عمومی %d روی سرور ایران اشغال است (سرویس قدیمی Xray/x-ui یا تونل دیگری از آن استفاده می‌کند)؛ آن سرویس را متوقف کنید یا پورت عمومی تونل را تغییر دهید: %w", t.PublicPort, err)
+		}
 		return "", err
 	}
 	return fmt.Sprintf("relay listening on %s -> %s over GRE %s", listen, target, iface), nil
@@ -191,6 +194,12 @@ func (e *XrayEngine) Status(ctx context.Context, env Env, in ApplyInput) (Status
 		st.Message = "dry-run: relay + GRE up"
 		return st, nil
 	}
+	localRelay := net.JoinHostPort("127.0.0.1", strconv.Itoa(t.PublicPort))
+	if _, err := dialLatency(localRelay, 1200*time.Millisecond); err != nil {
+		st.State = model.StatusDegraded
+		st.Message = "رلهٔ محلی روی پورت عمومی " + strconv.Itoa(t.PublicPort) + " پاسخ نمی‌دهد: " + err.Error()
+		return st, nil
+	}
 	target := net.JoinHostPort(in.NodeGreIP, strconv.Itoa(t.TargetPort))
 	if lat, err := dialLatency(target, 1800*time.Millisecond); err == nil {
 		st.LatencyMS = lat
@@ -214,11 +223,11 @@ func (e *XrayEngine) Status(ctx context.Context, env Env, in ApplyInput) (Status
 	return st, nil
 }
 
-// waitXrayListening verifies that the freshly started Xray process stayed
+// waitProcListening verifies that a freshly started helper process stayed
 // alive and is accepting TCP connections on addr. Without this check a bind
 // failure (for example another panel already using the port) was reported as a
 // successful start until the process was noticed to have exited later.
-func waitXrayListening(ctx context.Context, env Env, key, addr, logPath string, timeout time.Duration) error {
+func waitProcListening(ctx context.Context, env Env, key, addr, logPath string, timeout time.Duration) error {
 	deadline := time.Now().Add(timeout)
 	var lastErr error
 	for {
@@ -249,6 +258,26 @@ func waitXrayListening(ctx context.Context, env Env, key, addr, logPath string, 
 		case <-time.After(100 * time.Millisecond):
 		}
 	}
+}
+
+// waitProcAlive gives a freshly started helper process a short moment to
+// either fail fast (bad config, occupied port, missing dependency) or settle,
+// then reports the last log line when it has already exited.
+func waitProcAlive(env Env, key, logPath string, wait time.Duration) error {
+	if wait > 0 {
+		time.Sleep(wait)
+	}
+	if env.Procs.Running(key) {
+		return nil
+	}
+	detail := xrayLogTail(logPath)
+	if detail == "" {
+		detail = env.Procs.LastError(key)
+	}
+	if detail == "" {
+		detail = "process exited"
+	}
+	return fmt.Errorf("process exited during startup: %s", detail)
 }
 
 // xrayLogTail returns the last non-empty line from an Xray log file.

@@ -264,9 +264,22 @@ func (s *Server) buildHandler() {
 	mux.HandleFunc(s.base+"/", getOnly(s.pageApp))
 	mux.HandleFunc(s.base+"/login", getOnly(s.pageLogin))
 	mux.HandleFunc(s.base+"/setup", getOnly(s.pageSetup))
-	mux.Handle("GET "+s.base+"/static/", http.StripPrefix(s.base+"/static/", http.FileServer(http.FS(s.staticFS))))
+	staticServer := http.StripPrefix(s.base+"/static/", noCacheStatic(http.FileServer(http.FS(s.staticFS))))
+	mux.Handle("GET "+s.base+"/static/", staticServer)
 	mux.Handle(s.base+"/api/", http.StripPrefix(s.base, s.apiHandler()))
 	s.handler = securityHeaders(mux)
+}
+
+// noCacheStatic prevents browsers from keeping stale embedded JS/CSS after a
+// panel update. Templates also append ?v=<version> to asset URLs, but direct
+// requests and previously cached unversioned assets must still revalidate.
+func noCacheStatic(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Cache-Control", "no-cache, no-store, must-revalidate")
+		w.Header().Set("Pragma", "no-cache")
+		w.Header().Set("Expires", "0")
+		next.ServeHTTP(w, r)
+	})
 }
 
 func getOnly(next http.HandlerFunc) http.HandlerFunc {

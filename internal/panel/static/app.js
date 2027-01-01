@@ -594,7 +594,7 @@
   function renderRoute() {
     var ri = routeInfo();
     var name = ri.name;
-    if (!ROUTES[name] || !SVP.pages[name]) name = 'dashboard';
+    if (!ROUTES[name]) name = 'dashboard';
     if (currentPage && typeof currentPage.destroy === 'function') {
       try { currentPage.destroy(); } catch (e) { console.error(e); }
     }
@@ -611,6 +611,22 @@
       a.classList.toggle('active', a.getAttribute('data-nav') === name);
     });
     document.title = rt.title + ' | ' + PRODUCT;
+    if (!SVP.pages[name]) {
+      // Never silently redirect to the dashboard when a page module failed to
+      // load (stale cached script, transient network error, parse error): show
+      // an explicit error so the operator knows which page is broken and can
+      // reload the panel.
+      console.error('SpeedVPN panel page module is not loaded:', name);
+      view.innerHTML = '<div class="banner err"><span class="b-ico">⚠</span><div>' +
+        '<b>صفحهٔ «' + esc(rt.title) + '» بارگذاری نشد.</b><br>' +
+        'فایل‌های جاوااسکریپت پنل کامل بارگذاری نشده‌اند یا نسخهٔ قدیمی آن‌ها در کش مرورگر مانده است. ' +
+        'صفحه را یک‌بار به‌طور کامل رفرش کنید (Ctrl+F5) یا دکمهٔ زیر را بزنید.' +
+        '<div style="margin-top:10px"><button type="button" class="btn btn-primary btn-sm" id="pg-reload-route">' + icon('refresh') + ' بارگذاری مجدد</button></div>' +
+        '</div></div>';
+      var rb = document.getElementById('pg-reload-route');
+      if (rb) rb.addEventListener('click', function () { window.location.reload(); });
+      return;
+    }
     currentPage = SVP.pages[name];
     view.innerHTML = '';
     try {

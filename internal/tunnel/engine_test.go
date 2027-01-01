@@ -864,6 +864,33 @@ func TestManagerApplyAndShutdown(t *testing.T) {
 	}
 }
 
+func TestRelayManagerActiveFalseAfterListenerCloses(t *testing.T) {
+	m := NewRelayManager(false)
+	if err := m.Ensure("relay-test", "127.0.0.1:0", "127.0.0.1:9"); err != nil {
+		t.Fatalf("Ensure relay: %v", err)
+	}
+	defer m.Stop("relay-test")
+	if !m.Active("relay-test") {
+		t.Fatal("fresh relay should be active")
+	}
+	m.mu.Lock()
+	h := m.relays["relay-test"]
+	m.mu.Unlock()
+	if h == nil || h.ln == nil {
+		t.Fatal("relay listener missing")
+	}
+	if err := h.ln.Close(); err != nil {
+		t.Fatalf("close listener: %v", err)
+	}
+	deadline := time.Now().Add(time.Second)
+	for m.Active("relay-test") && time.Now().Before(deadline) {
+		time.Sleep(10 * time.Millisecond)
+	}
+	if m.Active("relay-test") {
+		t.Fatal("relay still reported active after listener closed")
+	}
+}
+
 func TestXrayManagedNodeApplyStopsLeftoverLocalProcess(t *testing.T) {
 	ctx := context.Background()
 	env := dryEnv(t, model.RoleNode)

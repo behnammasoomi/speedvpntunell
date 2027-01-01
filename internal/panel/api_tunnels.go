@@ -1434,6 +1434,16 @@ func (s *Server) evaluateTunnelLocked(ctx context.Context, t model.Tunnel, node 
 			state = model.StatusDegraded
 		}
 		msg = "سرور خارج: " + firstNonEmptyStr(nodeSt.Message, firstNonEmptyStr(nodeSt.Status, "غیرفعال"))
+	case nodeSt.Status != "" && nodeSt.Status != model.StatusRunning:
+		// The backup engine process may still be running while its end-to-end
+		// checks (FRP public/listener, target service, managed inbound, ...)
+		// report a problem. Propagate that degraded state instead of treating
+		// the tunnel as fully active just because Active stayed true.
+		state = nodeSt.Status
+		if state != model.StatusError && state != model.StatusStopped {
+			state = model.StatusDegraded
+		}
+		msg = "سرور خارج: " + firstNonEmptyStr(nodeSt.Message, nodeSt.Status)
 	case tunnel.DirectDownload(t) && nodeSt.TargetPort > 0 && nodeSt.TargetPort != t.TargetPort:
 		state = model.StatusDegraded
 		msg = fmt.Sprintf("پورت مؤثر Xray روی سرور خارج (%d) با پورت ذخیره‌شدهٔ تونل (%d) متفاوت است؛ تونل را دوباره اعمال کنید تا لینک‌ها و رله به‌روزرسانی شوند", nodeSt.TargetPort, t.TargetPort)

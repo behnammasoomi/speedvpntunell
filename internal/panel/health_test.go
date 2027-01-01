@@ -294,6 +294,21 @@ func TestHealthPassHysteresisOnSlowNode(t *testing.T) {
 	}
 }
 
+func TestEvaluateTunnelReportsNodeDegradedEvenWhenActive(t *testing.T) {
+	agent := newFakeNodeAgent(t)
+	srv, node, tunnels := newHealthFixture(t, agent, 1)
+	tun := tunnels[0]
+	agent.markTunnel(tun.ID, model.StatusDegraded, true)
+
+	res := srv.evaluateTunnelLocked(context.Background(), tun, node, nil, "")
+	if res.state != model.StatusDegraded || res.OK {
+		t.Fatalf("node active+degraded should yield degraded tunnel, got state=%q ok=%v msg=%q", res.state, res.OK, res.Message)
+	}
+	if !strings.Contains(res.Message, "test degraded") {
+		t.Fatalf("degraded detail missing from message: %q", res.Message)
+	}
+}
+
 // A failing tunnel must fail two consecutive checks before it is degraded and
 // auto-restarted; the first failed check keeps the last good state.
 func TestHealthPassRestartsTunnelOnlyAfterPersistentFailure(t *testing.T) {

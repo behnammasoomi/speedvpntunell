@@ -90,8 +90,15 @@ func (e *GREFRPEngine) Apply(ctx context.Context, env Env, in ApplyInput) (strin
 			return "", err
 		}
 		key := procKey(env, t.ID, "frpc")
-		if err := env.Procs.Start(ctx, key, env.logPath("frpc-"+t.ID+".log"), bin, "-c", path); err != nil {
+		logPath := env.logPath("frpc-" + t.ID + ".log")
+		if err := env.Procs.Start(ctx, key, logPath, bin, "-c", path); err != nil {
 			return "", err
+		}
+		if !env.DryRun {
+			if err := waitProcAlive(env, key, logPath, 250*time.Millisecond); err != nil {
+				env.Procs.Stop(key)
+				return "", fmt.Errorf("FRPC exited during startup: %w", err)
+			}
 		}
 		return "frpc started over GRE " + iface, nil
 	}
@@ -106,8 +113,16 @@ func (e *GREFRPEngine) Apply(ctx context.Context, env Env, in ApplyInput) (strin
 		return "", err
 	}
 	key := procKey(env, t.ID, "frps")
-	if err := env.Procs.Start(ctx, key, env.logPath("frps-"+t.ID+".log"), bin, "-c", path); err != nil {
+	logPath := env.logPath("frps-" + t.ID + ".log")
+	if err := env.Procs.Start(ctx, key, logPath, bin, "-c", path); err != nil {
 		return "", err
+	}
+	if !env.DryRun {
+		controlAddr := net.JoinHostPort(in.HubGreIP, strconv.Itoa(t.ControlPort))
+		if err := waitProcListening(ctx, env, key, controlAddr, logPath, 3*time.Second); err != nil {
+			env.Procs.Stop(key)
+			return "", fmt.Errorf("FRPS did not listen on %s: %w", controlAddr, err)
+		}
 	}
 	return "frps started over GRE " + iface, nil
 }
@@ -159,6 +174,26 @@ func (e *GREFRPEngine) Status(ctx context.Context, env Env, in ApplyInput) (Stat
 	} else {
 		st.State = model.StatusDegraded
 		st.Message = "GRE/FRP control port unreachable: " + err.Error()
+		return st, nil
+	}
+	if normalizeProtocol(t.Protocol) == "tcp" {
+		if env.Role == model.RoleNode {
+			targetAddr := net.JoinHostPort(defaultTargetHost(t.TargetHost), strconv.Itoa(t.TargetPort))
+			if _, err := dialLatency(targetAddr, 1500*time.Millisecond); err != nil {
+				st.State = model.StatusDegraded
+				st.Message = "سرویس مقصد روی سرور خارج (" + targetAddr + ") در دسترس نیست: " + err.Error()
+				return st, nil
+			}
+			st.Message = "FRP running; target " + targetAddr + " reachable"
+		} else {
+			pubAddr := net.JoinHostPort("127.0.0.1", strconv.Itoa(t.PublicPort))
+			if _, err := dialLatency(pubAddr, 1200*time.Millisecond); err != nil {
+				st.State = model.StatusDegraded
+				st.Message = "پورت عمومی " + strconv.Itoa(t.PublicPort) + " روی سرور ایران توسط FRP باز نشده است (frpc وصل نشده یا پورت اشغال است): " + err.Error()
+				return st, nil
+			}
+			st.Message = "FRP running; public port " + strconv.Itoa(t.PublicPort) + " open"
+		}
 	}
 	return st, nil
 }

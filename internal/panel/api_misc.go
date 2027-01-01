@@ -139,31 +139,40 @@ func (s *Server) handleDiagnostics(w http.ResponseWriter, r *http.Request) {
 		add("پشتیبانی هسته از GRE", true, "warn", "فقط روی لینوکس قابل بررسی است.")
 	}
 
-	// Binaries used by engines.
+	// Binaries used by engines. frpc and Xray run only on the foreign node, so
+	// a missing local binary on the Iran hub must not raise a misleading
+	// warning here (the foreign node agent reports its own binaries).
 	for _, b := range []struct {
-		label string
-		conf  string
-		def   string
+		label    string
+		conf     string
+		def      string
+		nodeOnly bool
 	}{
-		{"frps (سرور FRP روی ایران)", settings.FRPSBinary, "frps"},
-		{"frpc (کلاینت FRP روی خارج)", settings.FRPCBinary, "frpc"},
-		{"Backhaul", settings.BackhaulBinary, "backhaul"},
-		{"Xray (روی سرور خارج)", settings.XrayBinary, "xray"},
+		{"frps (سرور FRP روی ایران)", settings.FRPSBinary, "frps", false},
+		{"frpc (کلاینت FRP روی خارج)", settings.FRPCBinary, "frpc", true},
+		{"Backhaul", settings.BackhaulBinary, "backhaul", false},
+		{"Xray (روی سرور خارج)", settings.XrayBinary, "xray", true},
 	} {
 		name := strings.TrimSpace(b.conf)
 		if name == "" {
 			name = b.def
 		}
+		if p, err := exec.LookPath(name); err == nil {
+			add("باینری "+b.label, true, "ok", p)
+			continue
+		}
 		if filepath.IsAbs(name) {
 			if st, err := os.Stat(name); err == nil && !st.IsDir() {
 				add("باینری "+b.label, true, "ok", name)
-			} else {
-				add("باینری "+b.label, false, "warn", "فایل "+name+" پیدا نشد؛ اگر از این موتور استفاده می‌کنید آن را نصب کنید.")
+				continue
 			}
+		}
+		if b.nodeOnly {
+			add("باینری "+b.label, true, "ok", "این باینری فقط روی سرور خارج لازم است؛ وجودش روی سرور ایران بررسی نمی‌شود.")
 			continue
 		}
-		if p, err := exec.LookPath(name); err == nil {
-			add("باینری "+b.label, true, "ok", p)
+		if filepath.IsAbs(name) {
+			add("باینری "+b.label, false, "warn", "فایل "+name+" پیدا نشد؛ اگر از این موتور استفاده می‌کنید آن را نصب کنید.")
 		} else {
 			add("باینری "+b.label, false, "warn", "دستور "+name+" در PATH نیست؛ فقط برای موتورهای وابسته لازم است.")
 		}

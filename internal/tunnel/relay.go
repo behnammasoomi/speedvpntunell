@@ -13,6 +13,7 @@ import (
 type relayHandle struct {
 	ln      net.Listener
 	cancel  context.CancelFunc
+	done    chan struct{}
 	listen  string
 	target  string
 	lastErr string
@@ -48,7 +49,7 @@ func (m *RelayManager) Ensure(key, listenAddr, targetAddr string) error {
 		return fmt.Errorf("listen %s: %w", listenAddr, err)
 	}
 	ctx, cancel := context.WithCancel(context.Background())
-	h := &relayHandle{ln: ln, cancel: cancel, listen: listenAddr, target: targetAddr}
+	h := &relayHandle{ln: ln, cancel: cancel, done: make(chan struct{}), listen: listenAddr, target: targetAddr}
 	m.relays[key] = h
 	go m.serve(ctx, h, ln)
 	return nil
@@ -74,13 +75,16 @@ func (m *RelayManager) EnsureFunc(key, listenAddr string, handle func(context.Co
 		return fmt.Errorf("listen %s: %w", listenAddr, err)
 	}
 	ctx, cancel := context.WithCancel(context.Background())
-	h := &relayHandle{ln: ln, cancel: cancel, listen: listenAddr, handle: handle}
+	h := &relayHandle{ln: ln, cancel: cancel, done: make(chan struct{}), listen: listenAddr, handle: handle}
 	m.relays[key] = h
 	go m.serve(ctx, h, ln)
 	return nil
 }
 
 func (m *RelayManager) serve(ctx context.Context, h *relayHandle, ln net.Listener) {
+	if h.done != nil {
+		defer close(h.done)
+	}
 	for {
 		conn, err := ln.Accept()
 		if err != nil {
@@ -157,9 +161,19 @@ func (m *RelayManager) StopAll() {
 
 func (m *RelayManager) Active(key string) bool {
 	m.mu.Lock()
-	defer m.mu.Unlock()
-	_, ok := m.relays[key]
-	return ok
+	h, ok := m.relays[key]
+	m.mu.Unlock()
+	if !ok || h == nil {
+		return false
+	}
+	if h.done != nil {
+		select {
+		case <-h.done:
+			return false
+		default:
+		}
+	}
+	return true
 }
 
 func (m *RelayManager) Target(key string) string {
