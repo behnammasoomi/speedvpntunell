@@ -365,6 +365,8 @@ func sanitizeEngineConfig(engine string, incoming map[string]any, prev model.Tun
 			}
 		}
 		if incoming != nil {
+			_, hadCreateNewField := incoming["create_new_inbound"]
+			detachedSelected := false
 			if raw, ok := incoming["inbound_id"]; ok {
 				id := int64(0)
 				if n, err := strconv.ParseInt(strings.TrimSpace(strVal(raw)), 10, 64); err == nil && n > 0 {
@@ -382,6 +384,8 @@ func sanitizeEngineConfig(engine string, incoming map[string]any, prev model.Tun
 					cfg["xui_inbound_id"] = id
 					cfg["xui_inbound_selected"] = true
 					cfg["xui_managed"] = true
+					cfg["xui_inbound_adopted"] = true
+					cfg["create_new_inbound"] = false
 					delete(cfg, "xui_last_error")
 					if oldID != id || !wasSelected {
 						// Newly selected (or switched) inbound: its metadata is
@@ -403,6 +407,7 @@ func sanitizeEngineConfig(engine string, incoming map[string]any, prev model.Tun
 					}
 					delete(cfg, "xui_inbound_selected")
 					if wasSelected {
+						detachedSelected = true
 						// Switching an explicit existing-inbound tunnel back to
 						// automatic mode: forget the borrowed inbound so the
 						// panel creates/owns a fresh inbound for this tunnel,
@@ -417,6 +422,7 @@ func sanitizeEngineConfig(engine string, incoming map[string]any, prev model.Tun
 						}
 						delete(cfg, "xui_inbound_id")
 						delete(cfg, "xui_managed")
+						delete(cfg, "xui_inbound_adopted")
 						delete(cfg, "xui_inbound_remark")
 						delete(cfg, "xui_tag")
 						delete(cfg, "xui_client_email")
@@ -424,6 +430,51 @@ func sanitizeEngineConfig(engine string, incoming map[string]any, prev model.Tun
 						delete(cfg, "xui_last_error")
 					}
 				}
+			}
+			if raw, ok := incoming["create_new_inbound"]; ok {
+				createNew, valid := parseBoolValue(raw)
+				if !valid {
+					return nil, errors.New("مقدار گزینهٔ ساخت اینباند جدید نامعتبر است")
+				}
+				selected, _ := parseBoolValue(cfg["xui_inbound_selected"])
+				if selected {
+					// An explicitly selected existing inbound always wins; it
+					// never creates a new inbound.
+					cfg["create_new_inbound"] = false
+					cfg["xui_inbound_adopted"] = true
+				} else {
+					wasNew := true
+					if v, ok := cfg["create_new_inbound"]; ok {
+						wasNew, _ = parseBoolValue(v)
+					}
+					cfg["create_new_inbound"] = createNew
+					if createNew && !wasNew {
+						// Switching to "create new inbound": detach from the
+						// previous owned/adopted inbound so the next apply
+						// creates a brand-new one for this tunnel. The old
+						// inbound is remembered only so automatic mode never
+						// hijacks it.
+						if oldID, ok := cfgInt64(cfg["xui_inbound_id"]); ok && oldID > 0 {
+							prevIDs := cfgInt64Slice(cfg["xui_prev_selected_ids"])
+							prevIDs = append(prevIDs, oldID)
+							cfg["xui_prev_selected_ids"] = prevIDs
+						}
+						delete(cfg, "xui_managed")
+						delete(cfg, "xui_inbound_id")
+						delete(cfg, "xui_inbound_adopted")
+						delete(cfg, "xui_inbound_remark")
+						delete(cfg, "xui_tag")
+						delete(cfg, "xui_client_email")
+						delete(cfg, "xui_domain")
+						delete(cfg, "xui_last_error")
+					}
+				}
+			}
+			if detachedSelected && !hadCreateNewField {
+				// API clients that switch a selected inbound back to automatic
+				// mode without the new option keep the previous behavior and
+				// get a fresh dedicated inbound.
+				cfg["create_new_inbound"] = true
 			}
 			if raw, ok := incoming["direct_download"]; ok {
 				direct, valid := parseBoolValue(raw)
@@ -1157,6 +1208,8 @@ func (s *Server) applyTunnelLocked(ctx context.Context, t model.Tunnel, node mod
 	if t.Engine == model.EngineXray {
 		xst := settings.XUI
 		selectedExisting := tunnel.XUIInboundSelected(t)
+		_, explicitCreateChoice := t.EngineConfig["create_new_inbound"]
+		explicitXUI := selectedExisting || explicitCreateChoice
 		wasManaged := tunnel.XUIManaged(t) || selectedExisting
 		if selectedExisting && (!xst.Enabled || strings.TrimSpace(xst.URL) == "" || strings.TrimSpace(xst.Username) == "" || xst.Password == "") {
 			res.Error = "این تونل به اینباند انتخاب‌شده در x-ui / 3x-ui متصل است؛ ابتدا اتصال پنل x-ui را در تنظیمات فعال و ذخیره کنید"
@@ -1164,7 +1217,7 @@ func (s *Server) applyTunnelLocked(ctx context.Context, t model.Tunnel, node mod
 			s.saveTunnelStatus(t.ID, model.StatusError, res.Message, 0, 0, 0)
 			return res
 		}
-		if xst.Enabled && (xst.AutoCreate || wasManaged) {
+		if xst.Enabled && (xst.AutoCreate || wasManaged || explicitXUI) {
 			if !wasManaged && node.ID != "" && node.AgentURL != "" {
 				// Free the foreign port if this tunnel was previously running its own Xray.
 				sctx, scancel := context.WithTimeout(ctx, 8*time.Second)
@@ -1173,8 +1226,11 @@ func (s *Server) applyTunnelLocked(ctx context.Context, t model.Tunnel, node mod
 			}
 			updated, xres, xerr := s.ensureXUIForTunnel(ctx, t, xst)
 			if xerr != nil {
-				if selectedExisting {
-					res.Error = "همگام‌سازی با اینباند انتخاب‌شده در x-ui / 3x-ui ناموفق بود: " + xerr.Error()
+				if explicitXUI {
+					res.Error = "اعمال تونل روی اینباند x-ui / 3x-ui ناموفق بود: " + xerr.Error()
+					if selectedExisting {
+						res.Error = "همگام‌سازی با اینباند انتخاب‌شده در x-ui / 3x-ui ناموفق بود: " + xerr.Error()
+					}
 					res.Message = res.Error
 					_, _ = s.store.UpdateTunnel(t.ID, func(tt *model.Tunnel) {
 						if tt.EngineConfig == nil {

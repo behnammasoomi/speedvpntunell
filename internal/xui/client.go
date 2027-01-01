@@ -1153,6 +1153,17 @@ type InboundSpec struct {
 	// the panel: a missing/deleted inbound must fail clearly instead of
 	// silently creating another one.
 	NoCreate bool
+	// ExactPort forbids moving to another port when the requested port is
+	// already taken. Used when the operator asked to apply the tunnel on the
+	// exact same port instead of creating a new inbound on a free port.
+	ExactPort bool
+	// AdoptExisting binds to the existing inbound PreferredID without rewriting
+	// its port/protocol/streamSettings. Only the tunnel client is ensured, and
+	// when DirectDownload is true the xhttpSettings.downloadSettings and
+	// externalProxy fields are merged into the existing streamSettings while
+	// preserving every other field.
+	AdoptExisting  bool
+	DirectDownload bool
 	// ExcludeID is an inbound that must be ignored while looking for a tunnel's
 	// own inbound (tag/client match). Used after a tunnel is switched back to
 	// automatic mode so the operator's previously selected inbounds are never
@@ -1700,6 +1711,117 @@ func firstFreePort(from, to int, used map[int]bool) int {
 	return 0
 }
 
+// patchAdoptedInbound merges Direct Download fields (downloadSettings and
+// externalProxy) into an existing inbound's streamSettings without touching
+// its REALITY keys, transport options, sockopt or any other operator-defined
+// field. It is used for inbounds the tunnel adopts instead of owning.
+func patchAdoptedInbound(found *model.XUIInbound, spec InboundSpec) (*model.XUIInbound, bool, error) {
+	var stream map[string]interface{}
+	if err := json.Unmarshal([]byte(found.StreamSettings), &stream); err != nil || stream == nil {
+		return nil, false, fmt.Errorf("inbound #%d stream settings are not valid JSON", found.ID)
+	}
+	if spec.XHTTP {
+		xh, _ := stream["xhttpSettings"].(map[string]interface{})
+		if xh == nil {
+			xh = map[string]interface{}{}
+		}
+		host := strings.TrimSpace(strField(xh, "host"))
+		if host == "" {
+			host = strings.TrimSpace(spec.Host)
+		}
+		if host == "" {
+			host = strings.ToLower(strings.TrimSpace(spec.SNI))
+		}
+		path := strings.TrimSpace(strField(xh, "path"))
+		if path == "" {
+			path = strings.TrimSpace(spec.Path)
+		}
+		if path == "" {
+			path = DefaultXHTTPPath
+		}
+		if !strings.HasPrefix(path, "/") {
+			path = "/" + path
+		}
+		mode := strings.ToLower(strings.TrimSpace(strField(xh, "mode")))
+		if mode == "" {
+			mode = strings.ToLower(strings.TrimSpace(spec.Mode))
+		}
+		if mode == "" {
+			mode = DefaultXHTTPMode
+		}
+		sni := strings.ToLower(strings.TrimSpace(spec.SNI))
+		pubKey := strings.TrimSpace(spec.PublicKey)
+		if pubKey == "" && strings.TrimSpace(spec.PrivateKey) != "" {
+			if derived, derr := PublicKeyFromPrivate(spec.PrivateKey); derr == nil {
+				pubKey = derived
+			}
+		}
+		shortID := strings.ToLower(strings.TrimSpace(spec.ShortID))
+		spiderX := strings.TrimSpace(spec.SpiderX)
+		if spiderX == "" {
+			spiderX = "/"
+		}
+		addr := strings.TrimSpace(spec.DownloadAddr)
+		if addr != "" && mode != "stream-one" && pubKey != "" {
+			dport := spec.DownloadPort
+			if dport < 1 || dport > 65535 {
+				dport = spec.Port
+			}
+			xh["downloadSettings"] = map[string]interface{}{
+				"address":  addr,
+				"port":     dport,
+				"network":  "xhttp",
+				"security": "reality",
+				"realitySettings": map[string]interface{}{
+					"serverName":  sni,
+					"fingerprint": "chrome",
+					"password":    pubKey,
+					"shortId":     shortID,
+					"spiderX":     spiderX,
+				},
+				"xhttpSettings": map[string]interface{}{
+					"host": host,
+					"path": path,
+					"mode": mode,
+				},
+			}
+		} else {
+			delete(xh, "downloadSettings")
+		}
+		stream["xhttpSettings"] = xh
+	}
+	if epDest := strings.TrimSpace(spec.ExternalProxyDest); epDest != "" {
+		epPort := spec.ExternalProxyPort
+		if epPort < 1 || epPort > 65535 {
+			epPort = spec.Port
+		}
+		remark := strings.TrimSpace(spec.ExternalProxyRemark)
+		if remark == "" {
+			remark = "Iran"
+		}
+		stream["externalProxy"] = []interface{}{
+			map[string]interface{}{
+				"forceTls": "same",
+				"dest":     epDest,
+				"port":     epPort,
+				"remark":   remark,
+			},
+		}
+	} else {
+		delete(stream, "externalProxy")
+	}
+	raw, err := json.Marshal(stream)
+	if err != nil {
+		return nil, false, err
+	}
+	if sameJSON(found.StreamSettings, string(raw)) {
+		return found, false, nil
+	}
+	cp := *found
+	cp.StreamSettings = string(raw)
+	return &cp, true, nil
+}
+
 // EnsureInbound locates the inbound belonging to a tunnel (by its persisted
 // explicit ID, its tunnel tag, or its own client email/UUID inside an inbound)
 // or creates a brand-new one, then makes sure the tunnel's client exists
@@ -1744,12 +1866,18 @@ func (c *Client) EnsureInbound(ctx context.Context, spec InboundSpec) (*EnsureRe
 			}
 		}
 		if found != nil {
-			owned = spec.PreferredOwned ||
-				(spec.Tag != "" && found.Tag == spec.Tag) ||
-				(spec.Remark != "" && found.Remark == spec.Remark)
+			if spec.AdoptExisting {
+				// An existing operator/selected inbound is never rewritten as
+				// if it were tunnel-owned.
+				owned = false
+			} else {
+				owned = spec.PreferredOwned ||
+					(spec.Tag != "" && found.Tag == spec.Tag) ||
+					(spec.Remark != "" && found.Remark == spec.Remark)
+			}
 		}
 	}
-	if found == nil && spec.Tag != "" {
+	if found == nil && !spec.AdoptExisting && spec.Tag != "" {
 		for i := range inbounds {
 			if excluded[inbounds[i].ID] {
 				continue
@@ -1761,7 +1889,7 @@ func (c *Client) EnsureInbound(ctx context.Context, spec InboundSpec) (*EnsureRe
 			}
 		}
 	}
-	if found == nil {
+	if found == nil && !spec.AdoptExisting {
 		// Panels rewrite the tag (inbound-<id>/inbound-<port>) and several
 		// tunnels may share the base remark (SpeedvpnNew, SpeedvpnNew2, ...),
 		// so the reliable owner marker is the tunnel's client inside the
@@ -1823,6 +1951,11 @@ func (c *Client) EnsureInbound(ctx context.Context, spec InboundSpec) (*EnsureRe
 					break
 				}
 				if isInboundPortConflict(aerr) {
+					if spec.ExactPort {
+						// The operator explicitly asked to apply on this exact
+						// port; never move the inbound to a different port.
+						return nil, fmt.Errorf("پورت %d روی سرور خارج اشغال است و امکان ساخت اینباند روی همان پورت وجود ندارد: %w", createSpec.Port, aerr)
+					}
 					// The port is used by another panel inbound/service. Pick a
 					// free port automatically instead of failing the tunnel and
 					// falling back to a local Xray that cannot bind either.
@@ -1949,6 +2082,23 @@ func (c *Client) EnsureInbound(ctx context.Context, spec InboundSpec) (*EnsureRe
 		res.Remark = found.Remark
 		res.Tag = found.Tag
 		res.Port = found.Port
+	}
+	if spec.AdoptExisting && !owned && found.ID == spec.PreferredID && spec.DirectDownload {
+		patched, changed, perr := patchAdoptedInbound(found, spec)
+		if perr != nil {
+			return nil, perr
+		}
+		if changed {
+			if uerr := c.UpdateInbound(ctx, found.ID, patched); uerr != nil {
+				return nil, uerr
+			}
+			res.Updated = true
+			found = patched
+			res.Inbound = found
+			res.Remark = found.Remark
+			res.Tag = found.Tag
+			res.Port = found.Port
+		}
 	}
 
 	// Ensure the client exists with the tunnel's UUID and flow.

@@ -213,6 +213,10 @@
     t = t || {};
     var engine = t.engine || presetEngine || (S.state.engines[0] ? S.state.engines[0].name : 'gre-frp');
     var ec = t.engine_config || {};
+    var createNewDefault = true;
+    if (ec.create_new_inbound === false || ec.create_new_inbound === 'false' || ec.create_new_inbound === 0) {
+      createNewDefault = false;
+    }
     var enabled = isEdit ? !!t.enabled : true;
     var autoStart = isEdit ? !!t.auto_start : true;
     var autoRestart = isEdit ? !!t.auto_restart : true;
@@ -236,7 +240,7 @@
       '<label class="field"><span>سرور خارجی (خروجی) *</span><select name="node_id" required>' + (nodeChoices.length ? selectOptions(nodeChoices, nodeSel) : '<option value="">— سروری ثبت نشده —</option>') + '</select></label>' +
       '<label class="field full" id="tf-row-inbound" style="display:none"><span>اینباند x-ui / 3x-ui (اختیاری)</span>' +
       '<select name="inbound_id"><option value="">حالت خودکار — ساخت/مدیریت اینباند مستقل توسط پنل</option></select>' +
-      '<small class="hint" id="tf-hint-inbound">می‌توانید ابتدا در صفحهٔ «پنل x-ui / 3x-ui» یک اینباند VLESS + REALITY (TCP یا XHTTP) بسازید و اینجا همان اینباند را انتخاب کنید؛ در این حالت پنل هیچ اینباند جدیدی نمی‌سازد، تنظیمات و کلیدهای همان اینباند را برمی‌دارد و فقط کاربر این تونل را به آن اضافه می‌کند. خالی = ساخت خودکار اینباند جدید.</small></label>' +
+      '<small class="hint" id="tf-hint-inbound">می‌توانید ابتدا در صفحهٔ «پنل x-ui / 3x-ui» یک اینباند VLESS + REALITY (TCP یا XHTTP) بسازید و اینجا همان اینباند را انتخاب کنید؛ در این حالت پنل هیچ اینباند جدیدی نمی‌سازد، تنظیمات و کلیدهای همان اینباند را برمی‌دارد و فقط کاربر این تونل را به آن اضافه می‌کند. خالی = استفاده از گزینهٔ «ساخت اینباند جدید» در بخش دانلود مستقیم.</small></label>' +
       '<label class="field"><span>پروتکل تونل</span><select name="protocol"></select><small class="hint">Xray و GRE Link فقط TCP را پشتیبانی می‌کنند.</small></label>' +
       '<label class="field"><span>پورت عمومی روی سرور ایران</span><input type="number" name="public_port" min="1" max="65535" value="' + S.esc(t.public_port || '') + '" placeholder="خالی = انتخاب خودکار پورت آزاد"><small class="hint">کاربران به این پورت روی آی‌پی سرور ایران وصل می‌شوند. خالی بگذارید تا اولین پورت آزاد روی سرور ایران خودکار انتخاب شود (بدون تداخل با پنل، عامل نود یا تونل‌های دیگر).</small></label>' +
       '<label class="field" id="tf-row-control"><span>پورت کنترل تونل (GRE)</span><input type="number" name="control_port" min="1" max="65535" value="' + S.esc(t.control_port || '') + '" placeholder="خالی = تخصیص خودکار از ۷۱۰۰"><small class="hint">فقط روی لینک GRE استفاده می‌شود و از اینترنت عمومی در دسترس نیست.</small></label>' +
@@ -251,6 +255,8 @@
       '<div class="field full" id="tf-row-direct"><span>دانلود مستقیم (Direct Download)</span>' +
       '<label class="check"><input type="checkbox" name="direct_download"' + (isDirect(t) ? ' checked' : '') + '><span id="tf-direct-label">فعال‌سازی دانلود مستقیم با XHTTP + REALITY</span></label>' +
       '<small class="hint" id="tf-hint-direct">آپلود از ایران می‌رود و دانلود مستقیم از IP عمومی سرور خارج روی پورت Xray می‌آید. پورت Xray روی سرور خارج باید در فایروال باز باشد؛ کاربر آدرس سرور خارج را می‌بیند و یک لینک یدک از ایران هم ساخته می‌شود.</small>' +
+      '<label class="check mt-8" id="tf-create-new-wrap" style="display:none"><input type="checkbox" name="create_new_inbound"' + (createNewDefault ? ' checked' : '') + '><span>ساخت اینباند جدید در x-ui / 3x-ui</span></label>' +
+      '<small class="hint" id="tf-hint-create-new" style="display:none">تیک‌خورده: برای این تونل یک اینباند جدید (SpeedvpnNew…) ساخته می‌شود. تیک‌نخورده: روی همان پورت/اینباند موجود در پنل x-ui اعمال می‌شود؛ اگر روی آن پورت اینباندی نباشد، روی همان پورت ساخته می‌شود و پورت عوض نمی‌شود.</small>' +
       '<button type="button" class="btn btn-ghost btn-sm mt-8" id="tf-direct-new" style="display:none"></button></div>' +
       '</div>' +
       '<details class="acc mt-12" id="tf-advanced"' + (isEdit ? '' : '') + '><summary>تنظیمات پیشرفته GRE و کلید تونل</summary><div class="acc-body">' +
@@ -302,6 +308,9 @@
         var inboundSel = form.querySelector('select[name="inbound_id"]');
         var inboundRow = form.querySelector('#tf-row-inbound');
         var inboundHint = form.querySelector('#tf-hint-inbound');
+        var createNewChk = form.querySelector('input[name="create_new_inbound"]');
+        var createNewWrap = form.querySelector('#tf-create-new-wrap');
+        var createNewHint = form.querySelector('#tf-hint-create-new');
         var sniInput = form.querySelector('input[name="server_name"]');
         var lastEngine = engineSel.value;
         var xuiInbounds = [];
@@ -353,7 +362,7 @@
             inboundHint.textContent = 'هیچ اینباند VLESS + REALITY در پنل x-ui / 3x-ui یافت نشد. ابتدا در صفحهٔ «پنل x-ui / 3x-ui» یک اینباند بسازید یا حالت خودکار را انتخاب کنید.';
             return;
           }
-          inboundHint.textContent = 'اینباند ساخته‌شده در پنل x-ui / 3x-ui را انتخاب کنید تا تونل بدون ساخت اینباند جدید به همان وصل شود (پورت، کلیدها، SNI و نوع TCP/XHTTP از همان اینباند خوانده می‌شود). خالی = ساخت خودکار اینباند جدید.';
+          inboundHint.textContent = 'اینباند ساخته‌شده در پنل x-ui / 3x-ui را انتخاب کنید تا تونل بدون ساخت اینباند جدید به همان وصل شود (پورت، کلیدها، SNI و نوع TCP/XHTTP از همان اینباند خوانده می‌شود). خالی = استفاده از گزینهٔ «ساخت اینباند جدید» در بخش دانلود مستقیم.';
         }
 
         function applySelectedInbound() {
@@ -425,6 +434,11 @@
             if (!xrayEngine || selectedTCP) directChk.checked = false;
           }
           if (inboundRow) inboundRow.style.display = xrayEngine ? '' : 'none';
+          var explicitSelected = !!(inboundSel && inboundSel.value);
+          var showCreateNew = xrayEngine && !explicitSelected;
+          if (createNewWrap) createNewWrap.style.display = showCreateNew ? '' : 'none';
+          if (createNewHint) createNewHint.style.display = showCreateNew ? '' : 'none';
+          if (createNewChk) createNewChk.disabled = !showCreateNew;
           var directLabel = form.querySelector('#tf-direct-label');
           var directHint = form.querySelector('#tf-hint-direct');
           var directNew = form.querySelector('#tf-direct-new');
@@ -618,6 +632,7 @@
               server_name: String(fd.get('server_name') || '').trim(),
               flow: String(fd.get('flow') || ''),
               direct_download: !!(directChk && directChk.checked),
+              create_new_inbound: chosenInboundID ? false : !!(createNewChk && createNewChk.checked),
               inbound_id: chosenInboundID
             };
           } else if (engine === 'sarab') {

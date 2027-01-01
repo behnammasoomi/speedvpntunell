@@ -21,6 +21,7 @@ type fakeXUIPanel struct {
 	nextID      int64
 	inbounds    map[int64]*model.XUIInbound
 	creates     int
+	updates     int
 	clients     int
 	installed   []string
 	uniquePorts bool
@@ -118,6 +119,7 @@ func newFakeXUIPanel(t *testing.T) (*fakeXUIPanel, *httptest.Server) {
 			_ = json.NewEncoder(w).Encode(map[string]any{"success": false, "msg": "not found"})
 			return
 		}
+		f.updates++
 		inb.ID = id
 		inb.Tag = cur.Tag
 		f.inbounds[id] = &inb
@@ -1656,5 +1658,237 @@ func TestPanelXUIExistingInboundSelectionSyncsTunnelWithoutNewInbound(t *testing
 	finalEC := finalView["engine_config"].(map[string]any)
 	if int(finalEC["xui_inbound_id"].(float64)) != 3 {
 		t.Fatalf("auto mode tunnel should move to new inbound #3: %+v", finalEC)
+	}
+}
+
+func TestPanelXUIDirectDownloadCreateNewAndSamePortModes(t *testing.T) {
+	fake, xuiSrv := newFakeXUIPanel(t)
+	fake.uniquePorts = true
+	fake.nextID = 2
+	priv1, pub1, err := tunnel.GenerateX25519KeyPair()
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Operator-created XHTTP + REALITY inbound with custom fields that must
+	// never be dropped when a tunnel applies on its port.
+	fake.inbounds[1] = &model.XUIInbound{
+		ID: 1, Port: 10443, Protocol: "vless", Remark: "OperatorXHTTP", Tag: "manual-1", Listen: "0.0.0.0", Enable: true,
+		Settings:       `{"clients":[{"id":"aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa","email":"owner@example.com","enable":true,"flow":""}],"decryption":"none","fallbacks":[]}`,
+		StreamSettings: fmt.Sprintf(`{"network":"xhttp","security":"reality","sockopt":{"tcpcongestion":"cubic","customKeep":true},"xhttpSettings":{"host":"cdn.example.com","path":"/custom","mode":"auto","xPaddingBytes":"100-200"},"realitySettings":{"show":false,"target":"cdn.example.com:443","dest":"cdn.example.com:443","serverNames":["cdn.example.com"],"privateKey":%q,"shortIds":["abcd1234"],"maxTimeDiff":12345,"settings":{"publicKey":%q,"fingerprint":"chrome","spiderX":"/custom-spider"}}}`, priv1, pub1),
+	}
+
+	agent := newFakeNodeAgent(t)
+	p := newTestPanel(t, true)
+	expectStatus(t, "login", p.login(testAdminUser, testAdminPass, ""), http.StatusOK)
+	resp := p.request(http.MethodPost, "/panel/api/nodes", map[string]any{
+		"name": "Germany", "public_ip": "198.51.100.20", "agent_url": agent.ts.URL,
+	})
+	expectStatus(t, "create node", resp, http.StatusCreated)
+	nodeID := resp.obj(t)["node"].(map[string]any)["id"].(string)
+	resp = p.request(http.MethodPut, "/panel/api/xui/settings", map[string]any{
+		"url": xuiSrv.URL, "username": "admin", "password": "s3cret-pass",
+		"enabled": true, "auto_create": true,
+	})
+	expectStatus(t, "enable xui", resp, http.StatusOK)
+
+	createTunnel := func(name string, targetPort int, cfg map[string]any) (string, map[string]any) {
+		t.Helper()
+		resp := p.request(http.MethodPost, "/panel/api/tunnels", map[string]any{
+			"name": name, "node_id": nodeID, "engine": "xray", "protocol": "tcp",
+			"target_port": targetPort, "auto_start": false, "enabled": true,
+			"engine_config": cfg,
+		})
+		expectStatus(t, "create "+name, resp, http.StatusCreated)
+		tun := resp.obj(t)["tunnel"].(map[string]any)
+		return tun["id"].(string), tun
+	}
+	applyTunnel := func(id string) (map[string]any, map[string]any) {
+		t.Helper()
+		resp := p.request(http.MethodPost, "/panel/api/tunnels/"+id+"/apply", nil)
+		expectStatus(t, "apply "+id, resp, http.StatusOK)
+		out := resp.obj(t)
+		return out["apply"].(map[string]any), out["tunnel"].(map[string]any)
+	}
+
+	// ---- A. Same-port mode reuses the existing XHTTP inbound on 10443 ----
+	tunA, viewA := createTunnel("same port existing", 10443, map[string]any{
+		"direct_download": true, "create_new_inbound": false,
+	})
+	publicA := int(viewA["public_port"].(float64))
+	applyA, viewA := applyTunnel(tunA)
+	if applyA["ok"] != true {
+		t.Fatalf("same-port apply failed: %+v", applyA)
+	}
+	fake.mu.Lock()
+	createsA, totalA, updatesA := fake.creates, len(fake.inbounds), fake.updates
+	inb1 := *fake.inbounds[1]
+	fake.mu.Unlock()
+	if createsA != 0 || totalA != 1 {
+		t.Fatalf("same-port mode must reuse inbound #1 and create nothing: creates=%d total=%d", createsA, totalA)
+	}
+	ecA := viewA["engine_config"].(map[string]any)
+	if int(ecA["xui_inbound_id"].(float64)) != 1 || ecA["xui_inbound_adopted"] != true ||
+		ecA["xui_inbound_selected"] != nil || ecA["create_new_inbound"] != false || viewA["xui_managed"] != true {
+		t.Fatalf("same-port adopted config mismatch: %+v", ecA)
+	}
+	if int(viewA["target_port"].(float64)) != 10443 {
+		t.Fatalf("same-port target_port changed: %v", viewA["target_port"])
+	}
+	var stream1 map[string]any
+	if err := json.Unmarshal([]byte(inb1.StreamSettings), &stream1); err != nil {
+		t.Fatalf("parse patched stream: %v", err)
+	}
+	sock1 := stream1["sockopt"].(map[string]any)
+	if sock1["customKeep"] != true || sock1["tcpcongestion"] != "cubic" {
+		t.Fatalf("operator sockopt fields were not preserved: %+v", sock1)
+	}
+	xh1 := stream1["xhttpSettings"].(map[string]any)
+	if xh1["host"] != "cdn.example.com" || xh1["path"] != "/custom" || xh1["xPaddingBytes"] != "100-200" {
+		t.Fatalf("operator xhttp fields mismatch: %+v", xh1)
+	}
+	rs1 := stream1["realitySettings"].(map[string]any)
+	if rs1["privateKey"] != priv1 || rs1["maxTimeDiff"].(float64) != 12345 {
+		t.Fatalf("operator reality fields mismatch: %+v", rs1)
+	}
+	dl1 := xh1["downloadSettings"].(map[string]any)
+	if dl1["address"] != "198.51.100.20" || int(dl1["port"].(float64)) != 10443 {
+		t.Fatalf("downloadSettings mismatch: %+v", dl1)
+	}
+	dlx1 := dl1["xhttpSettings"].(map[string]any)
+	if dlx1["host"] != "cdn.example.com" || dlx1["path"] != "/custom" {
+		t.Fatalf("downloadSettings xhttp mismatch: %+v", dlx1)
+	}
+	eps1, _ := stream1["externalProxy"].([]any)
+	if len(eps1) != 1 || eps1[0].(map[string]any)["dest"] != "203.0.113.10" ||
+		int(eps1[0].(map[string]any)["port"].(float64)) != publicA {
+		t.Fatalf("externalProxy mismatch: %+v", stream1["externalProxy"])
+	}
+	clients1 := parseSettingsClients(t, inb1.Settings)
+	if len(clients1) != 2 {
+		t.Fatalf("owner client + tunnel client expected, got %+v", clients1)
+	}
+	if updatesA != 1 {
+		t.Fatalf("expected one merge update on adopted inbound, got %d", updatesA)
+	}
+	inb1AfterA := inb1.StreamSettings
+
+	// ---- B. Ticked "create new inbound" creates a fresh inbound ----
+	// The requested port is already occupied by an operator inbound, so the
+	// fresh dedicated inbound must pick a free port instead of reusing it.
+	fake.mu.Lock()
+	fake.inbounds[11] = &model.XUIInbound{
+		ID: 11, Port: 10445, Protocol: "vless", Remark: "OperatorTCP", Tag: "manual-11", Listen: "0.0.0.0", Enable: true,
+		Settings:       `{"clients":[],"decryption":"none","fallbacks":[]}`,
+		StreamSettings: `{"network":"tcp","security":"reality","realitySettings":{"dest":"example.com:443","serverNames":["example.com"],"privateKey":"x","shortIds":["abcd"]}}`,
+	}
+	fake.mu.Unlock()
+	tunB, _ := createTunnel("new inbound ticked", 10445, map[string]any{
+		"direct_download": true, "create_new_inbound": true,
+	})
+	applyB, viewB := applyTunnel(tunB)
+	if applyB["ok"] != true {
+		t.Fatalf("create-new apply failed: %+v", applyB)
+	}
+	fake.mu.Lock()
+	createsB, totalB := fake.creates, len(fake.inbounds)
+	inb2 := *fake.inbounds[2]
+	clientCount1 := len(parseSettingsClients(t, fake.inbounds[1].Settings))
+	clientCount11 := len(parseSettingsClients(t, fake.inbounds[11].Settings))
+	fake.mu.Unlock()
+	if createsB != 1 || totalB != 3 || inb2.Port == 10445 || inb2.Port < 1 || inb2.Protocol != "vless" {
+		t.Fatalf("create-new mode should add a fresh inbound on a free port: creates=%d total=%d inb2=%+v", createsB, totalB, inb2)
+	}
+	if clientCount11 != 0 {
+		t.Fatalf("new inbound must not attach its client to the occupied operator inbound (clients=%d)", clientCount11)
+	}
+	ecB := viewB["engine_config"].(map[string]any)
+	if int(ecB["xui_inbound_id"].(float64)) != 2 || ecB["xui_inbound_adopted"] != nil ||
+		ecB["create_new_inbound"] != true || int(viewB["target_port"].(float64)) != 10444 {
+		t.Fatalf("create-new tunnel config mismatch: %+v", ecB)
+	}
+	if clientCount1 != 2 {
+		t.Fatalf("new inbound must not attach its client to inbound #1 (clients=%d)", clientCount1)
+	}
+
+	// ---- C. Unticked with no inbound on that port creates on the exact port ----
+	tunC, _ := createTunnel("same port empty", 10446, map[string]any{
+		"direct_download": true, "create_new_inbound": false,
+	})
+	applyC, viewC := applyTunnel(tunC)
+	if applyC["ok"] != true {
+		t.Fatalf("empty same-port apply failed: %+v", applyC)
+	}
+	fake.mu.Lock()
+	createsC, totalC := fake.creates, len(fake.inbounds)
+	inbC := *fake.inbounds[3]
+	fake.mu.Unlock()
+	if createsC != 2 || totalC != 4 || inbC.Port != 10446 {
+		t.Fatalf("same-port empty mode must create on exact port 10446: creates=%d total=%d inb=%+v", createsC, totalC, inbC)
+	}
+	ecC := viewC["engine_config"].(map[string]any)
+	if int(ecC["xui_inbound_id"].(float64)) != 3 || ecC["xui_inbound_adopted"] != nil ||
+		ecC["create_new_inbound"] != false || int(viewC["target_port"].(float64)) != 10446 {
+		t.Fatalf("same-port created tunnel config mismatch: %+v", ecC)
+	}
+
+	// ---- D. Unticked on a port owned by an ineligible inbound fails clearly ----
+	fake.mu.Lock()
+	fake.inbounds[10] = &model.XUIInbound{
+		ID: 10, Port: 20500, Protocol: "vless", Remark: "OperatorWS", Tag: "manual-10", Listen: "0.0.0.0", Enable: true,
+		Settings:       `{"clients":[],"decryption":"none","fallbacks":[]}`,
+		StreamSettings: `{"network":"ws","security":"reality"}`,
+	}
+	createsBeforeD := fake.creates
+	fake.mu.Unlock()
+	tunD, _ := createTunnel("same port blocked", 20500, map[string]any{
+		"direct_download": true, "create_new_inbound": false,
+	})
+	applyD, _ := applyTunnel(tunD)
+	if applyD["ok"] == true {
+		t.Fatalf("ineligible port owner must fail the apply: %+v", applyD)
+	}
+	errD, _ := applyD["error"].(string)
+	if !strings.Contains(errD, "20500") || !strings.Contains(errD, "OperatorWS") || !strings.Contains(errD, "اشغال") {
+		t.Fatalf("unexpected ineligible-port error: %q", errD)
+	}
+	fake.mu.Lock()
+	if fake.creates != createsBeforeD {
+		t.Fatalf("blocked same-port mode must not create an inbound (creates %d -> %d)", createsBeforeD, fake.creates)
+	}
+	fake.mu.Unlock()
+
+	// ---- E. Switching the same-port tunnel to "create new" detaches #1 ----
+	resp = p.request(http.MethodPut, "/panel/api/tunnels/"+tunA, map[string]any{
+		"name": "same port existing", "node_id": nodeID, "engine": "xray", "protocol": "tcp",
+		"target_port": 10443, "public_port": publicA, "auto_start": false, "enabled": true,
+		"engine_config": map[string]any{
+			"direct_download": true, "create_new_inbound": true, "inbound_id": 0,
+		},
+	})
+	expectStatus(t, "update same-port tunnel to create-new", resp, http.StatusOK)
+	applyE, viewE := applyTunnel(tunA)
+	if applyE["ok"] != true {
+		t.Fatalf("create-new after same-port failed: %+v", applyE)
+	}
+	fake.mu.Lock()
+	createsE, totalE, updatesE := fake.creates, len(fake.inbounds), fake.updates
+	inb1Now := fake.inbounds[1].StreamSettings
+	_, has2 := fake.inbounds[2]
+	_, has3 := fake.inbounds[3]
+	fake.mu.Unlock()
+	ecE := viewE["engine_config"].(map[string]any)
+	newID := int(ecE["xui_inbound_id"].(float64))
+	if createsE != 3 || totalE != 6 || newID == 1 || newID == 2 || newID == 3 || ecE["xui_inbound_adopted"] != nil ||
+		ecE["create_new_inbound"] != true || int(viewE["target_port"].(float64)) == 10443 {
+		t.Fatalf("switching to create-new did not detach and create a fresh inbound: creates=%d total=%d cfg=%+v target=%v", createsE, totalE, ecE, viewE["target_port"])
+	}
+	if !has2 || !has3 {
+		t.Fatal("existing inbounds were unexpectedly removed")
+	}
+	if inb1Now != inb1AfterA {
+		t.Fatal("old inbound #1 stream was rewritten when switching tunnel to create-new")
+	}
+	if updatesE != updatesA {
+		t.Fatalf("switching to create-new rewrote existing inbounds (updates %d -> %d)", updatesA, updatesE)
 	}
 }

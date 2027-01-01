@@ -171,6 +171,7 @@ func (s *Server) repairTunnelsLocked(ctx context.Context, job *repairJob) {
 	}
 
 	tunnels := s.store.Tunnels()
+	changed := map[string]bool{}
 
 	// ---- 1. Structural repairs (persisted before re-applying) ----
 
@@ -199,6 +200,7 @@ func (s *Server) repairTunnelsLocked(ctx context.Context, job *repairJob) {
 			continue
 		}
 		tunnels[i] = updated
+		changed[updated.ID] = true
 		addFixed(updated,
 			fmt.Sprintf("کلید GRE تونل «%s» (%d) با تونل دیگری روی همان سرور خارج تداخل داشت یا صفر بود.", updated.Name, oldKey),
 			fmt.Sprintf("کلید GRE به %d تغییر کرد و تونل از نو اعمال می‌شود.", newKey))
@@ -222,12 +224,80 @@ func (s *Server) repairTunnelsLocked(ctx context.Context, job *repairJob) {
 			continue
 		}
 		tunnels[i] = updated
+		changed[updated.ID] = true
 		addFixed(updated,
 			fmt.Sprintf("آدرس GRE تونل «%s» (%s ⇄ %s) نامعتبر یا تکراری بود.", updated.Name, oldLocal, oldRemote),
 			fmt.Sprintf("آدرس GRE به %s ⇄ %s تغییر کرد.", pair[0], pair[1]))
 	}
 
-	// ---- 2. Stop, check ports, re-apply every enabled tunnel ----
+	// 1c. A tunnel explicitly bound to an existing x-ui / 3x-ui inbound must
+	// recover if that inbound was deleted in the panel (for example the
+	// operator cleaned up all old inbounds). Convert it back to automatic mode
+	// so the apply step creates a fresh dedicated inbound instead of failing
+	// forever with "inbound not found".
+	xst := settings.XUI
+	if xst.Enabled && strings.TrimSpace(xst.URL) != "" && strings.TrimSpace(xst.Username) != "" && xst.Password != "" {
+		hasBound := false
+		for _, t := range tunnels {
+			if t.Engine == model.EngineXray && tunnel.XUIInboundSelected(t) {
+				hasBound = true
+				break
+			}
+		}
+		if hasBound {
+			if client, cerr := xuiClientFor(xst); cerr == nil {
+				lctx, lcancel := context.WithTimeout(ctx, 15*time.Second)
+				inbounds, lerr := client.ListInbounds(lctx)
+				lcancel()
+				if lerr == nil {
+					present := make(map[int64]bool, len(inbounds))
+					for _, inb := range inbounds {
+						present[inb.ID] = true
+					}
+					for i := range tunnels {
+						t := tunnels[i]
+						if t.Engine != model.EngineXray || !tunnel.XUIInboundSelected(t) {
+							continue
+						}
+						oldID, _ := cfgInt64(t.EngineConfig["xui_inbound_id"])
+						if oldID > 0 && present[oldID] {
+							continue
+						}
+						updated, ok := s.store.UpdateTunnel(t.ID, func(tt *model.Tunnel) {
+							if tt.EngineConfig == nil {
+								tt.EngineConfig = map[string]any{}
+							}
+							prevIDs := cfgInt64Slice(tt.EngineConfig["xui_prev_selected_ids"])
+							if oldID > 0 {
+								prevIDs = append(prevIDs, oldID)
+							}
+							if len(prevIDs) > 0 {
+								tt.EngineConfig["xui_prev_selected_ids"] = prevIDs
+							}
+							for _, k := range []string{
+								"xui_inbound_selected", "xui_inbound_id", "xui_managed",
+								"xui_inbound_adopted", "xui_inbound_remark", "xui_tag", "xui_client_email",
+								"xui_domain", "xui_last_error", "create_new_inbound",
+							} {
+								delete(tt.EngineConfig, k)
+							}
+						})
+						if !ok {
+							addRemaining(t, fmt.Sprintf("اینباند انتخاب‌شده #%d حذف شده و به‌روزرسانی تونل ناموفق بود.", oldID), "صفحه را رفرش کنید و دوباره تلاش کنید.")
+							continue
+						}
+						tunnels[i] = updated
+						changed[updated.ID] = true
+						addFixed(updated,
+							fmt.Sprintf("اینباند انتخاب‌شده #%d تونل «%s» در پنل x-ui / 3x-ui وجود ندارد (حذف شده است).", oldID, updated.Name),
+							"تونل به حالت خودکار منتقل شد و در ادامه یک اینباند جدید اختصاصی برای آن ساخته می‌شود.")
+					}
+				}
+			}
+		}
+	}
+
+	// ---- 2. Diagnose, stop only broken/changed tunnels, check ports, re-apply ----
 
 	enabledTotal := 0
 	for _, t := range tunnels {
@@ -262,6 +332,34 @@ func (s *Server) repairTunnelsLocked(ctx context.Context, job *repairJob) {
 
 		job.Step = fmt.Sprintf("بررسی و اعمال تونل «%s» (%d از %d)…", t.Name, stepNo, enabledTotal)
 		s.publishRepair(job)
+
+		// Diagnose first and leave healthy tunnels untouched. Re-applying a
+		// working tunnel (especially Direct Download behind x-ui) can rewrite
+		// its inbound/ports and break it, so only structurally changed
+		// tunnels or tunnels that are not healthy are stopped and re-applied.
+		ectx, ecancel := context.WithTimeout(ctx, 20*time.Second)
+		ev := s.evaluateTunnelLocked(ectx, t, node, nil, "")
+		ecancel()
+		if fresh, ok := s.store.Tunnel(t.ID); ok {
+			t = fresh
+			tunnels[i] = fresh
+		}
+		if ev.NodeError != "" {
+			msg := "ارتباط با عامل سرور خارج برقرار نشد: " + ev.NodeError
+			job.Outcomes = append(job.Outcomes, repairOutcome{
+				TunnelID: t.ID, TunnelName: t.Name, OK: false, Message: msg,
+			})
+			addRemaining(t, msg, repairHint(msg))
+			continue
+		}
+		if !changed[t.ID] && ev.state == model.StatusRunning {
+			job.Outcomes = append(job.Outcomes, repairOutcome{
+				TunnelID: t.ID, TunnelName: t.Name, OK: true,
+				Message: "بررسی شد؛ تونل سالم است و نیازی به تغییر نداشت.",
+			})
+			s.publishRepair(job)
+			continue
+		}
 
 		// Stop the tunnel first so a stale relay/process/GRE interface of
 		// this tunnel itself cannot look like an occupied port, and so both
@@ -433,9 +531,10 @@ func (s *Server) repairSiblings(excludeID string) []model.Tunnel {
 }
 
 // planGREKeyFixes returns tunnel ID → new positive GRE key for every tunnel in
-// a multi-tunnel endpoint group whose key is 0 or duplicates an earlier key,
-// and for single tunnels still carrying legacy key 0. Linux refuses to create
-// an unkeyed/duplicate GRE interface sharing the same local/remote public IP
+// a multi-tunnel endpoint group whose key is 0 or duplicates an earlier key.
+// A single tunnel on its server cannot collide, so its legacy key 0 is left
+// untouched to avoid a needless re-apply. Linux refuses to create an
+// unkeyed/duplicate GRE interface sharing the same local/remote public IP
 // tuple ("add tunnel ... File exists").
 func planGREKeyFixes(tunnels []model.Tunnel, same func(a, b model.Tunnel) bool) map[string]int {
 	fixes := map[string]int{}
@@ -456,12 +555,9 @@ func planGREKeyFixes(tunnels []model.Tunnel, same func(a, b model.Tunnel) bool) 
 			}
 		}
 		if len(group) < 2 {
-			// Newer tunnels always use a positive key, so migrate a legacy
-			// single tunnel from key 0 as well; otherwise adding a second
-			// tunnel later would recreate the key-0/keyed conflict.
-			if tunnels[i].GreKey == 0 {
-				fixes[tunnels[i].ID] = 1
-			}
+			// A single tunnel on its foreign server cannot have a GRE key
+			// collision, so leave a healthy key-0 tunnel alone instead of
+			// needlessly re-applying it. New tunnels still get positive keys.
 			continue
 		}
 		used := map[int]bool{}

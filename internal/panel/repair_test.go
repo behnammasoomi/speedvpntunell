@@ -2,6 +2,7 @@ package panel
 
 import (
 	"context"
+	"fmt"
 	"net"
 	"net/http"
 	"strings"
@@ -9,6 +10,7 @@ import (
 	"time"
 
 	"speedvpntunell/internal/model"
+	"speedvpntunell/internal/tunnel"
 )
 
 func TestPlanGREKeyFixes(t *testing.T) {
@@ -48,8 +50,8 @@ func TestPlanGREKeyFixesAllZero(t *testing.T) {
 		t.Fatalf("all-zero group fixes = %+v, want a=1 b=2", fixes)
 	}
 	single := planGREKeyFixes([]model.Tunnel{{ID: "solo", NodeID: "n", GreKey: 0}}, same)
-	if single["solo"] != 1 {
-		t.Fatalf("single legacy key-0 tunnel should become key 1: %+v", single)
+	if _, ok := single["solo"]; ok {
+		t.Fatalf("single legacy key-0 tunnel cannot collide and should be left unchanged: %+v", single)
 	}
 }
 
@@ -100,6 +102,40 @@ func TestRepairReappliesEnabledTunnel(t *testing.T) {
 	}
 }
 
+func TestRepairSkipsHealthyTunnelWithoutReapply(t *testing.T) {
+	agent := newFakeNodeAgent(t)
+	srv, _, tunnels := newHealthFixture(t, agent, 1)
+	agent.resetCounts()
+	before := storedTunnel(t, srv, tunnels[0].ID)
+
+	job := repairJob{ID: "rep", Running: true, StartedAt: time.Now().UTC()}
+	srv.opMu.Lock()
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	srv.repairTunnelsLocked(ctx, &job)
+	cancel()
+	srv.opMu.Unlock()
+	recountRepair(&job)
+
+	if job.RemainingCount != 0 {
+		t.Fatalf("healthy repair left issues: %+v", job.Issues)
+	}
+	statusCalls, applyCalls := agent.counts()
+	if statusCalls == 0 {
+		t.Fatal("repair did not diagnose the healthy tunnel")
+	}
+	if applyCalls != 0 {
+		t.Fatalf("repair re-applied a healthy tunnel (%d apply calls); it must leave it untouched", applyCalls)
+	}
+	if len(job.Outcomes) != 1 || !job.Outcomes[0].OK || !strings.Contains(job.Outcomes[0].Message, "سالم") {
+		t.Fatalf("unexpected healthy tunnel outcome: %+v", job.Outcomes)
+	}
+	after := storedTunnel(t, srv, tunnels[0].ID)
+	if after.PublicPort != before.PublicPort || after.TargetPort != before.TargetPort ||
+		after.Status != model.StatusRunning {
+		t.Fatalf("healthy tunnel changed during repair: before=%+v after=%+v", before, after)
+	}
+}
+
 func TestRepairMovesOccupiedPublicPort(t *testing.T) {
 	// Occupy the tunnel's configured public port with an "old service" such as
 	// a leftover Xray/x-ui listener, then make sure repair moves the tunnel to
@@ -113,6 +149,9 @@ func TestRepairMovesOccupiedPublicPort(t *testing.T) {
 	agent := newFakeNodeAgent(t)
 	srv, _, tunnels := newHealthFixture(t, agent, 1)
 	origPort := tunnels[0].PublicPort
+	// The tunnel is broken (for example its old relay failed to bind the
+	// occupied port), so repair must stop it, detect the conflict and move it.
+	agent.markTunnel(tunnels[0].ID, model.StatusStopped, false)
 
 	job := repairJob{ID: "rep", Running: true, StartedAt: time.Now().UTC()}
 	srv.opMu.Lock()
@@ -222,5 +261,176 @@ func TestPanelTunnelRepairEndpointHealsLegacyGREKeys(t *testing.T) {
 	code, body, _ := p.rawGet("/panel/static/page-tunnels.js", false)
 	if code != http.StatusOK || !strings.Contains(body, `data-action="repair"`) || !strings.Contains(body, "/tunnels/repair") {
 		t.Fatalf("page-tunnels.js missing repair UI (code %d)", code)
+	}
+}
+
+func repairHTTPFixture(t *testing.T, xst *model.XUIInbound) (*testPanel, *fakeXUIPanel, *fakeNodeAgent, string, func(name string, port int, cfg map[string]any) (string, map[string]any), func(id string) (map[string]any, map[string]any)) {
+	t.Helper()
+	fake, xuiSrv := newFakeXUIPanel(t)
+	if xst != nil {
+		fake.nextID = xst.ID + 1
+		fake.inbounds[xst.ID] = xst
+	}
+	agent := newFakeNodeAgent(t)
+	p := newTestPanel(t, true)
+	expectStatus(t, "login", p.login(testAdminUser, testAdminPass, ""), http.StatusOK)
+	resp := p.request(http.MethodPost, "/panel/api/nodes", map[string]any{
+		"name": "Germany", "public_ip": "198.51.100.20", "agent_url": agent.ts.URL,
+	})
+	expectStatus(t, "create node", resp, http.StatusCreated)
+	nodeID := resp.obj(t)["node"].(map[string]any)["id"].(string)
+	resp = p.request(http.MethodPut, "/panel/api/xui/settings", map[string]any{
+		"url": xuiSrv.URL, "username": "admin", "password": "s3cret-pass",
+		"enabled": true, "auto_create": true,
+	})
+	expectStatus(t, "enable xui", resp, http.StatusOK)
+	createTunnel := func(name string, port int, cfg map[string]any) (string, map[string]any) {
+		t.Helper()
+		resp := p.request(http.MethodPost, "/panel/api/tunnels", map[string]any{
+			"name": name, "node_id": nodeID, "engine": "xray", "protocol": "tcp",
+			"target_port": port, "auto_start": false, "enabled": true, "engine_config": cfg,
+		})
+		expectStatus(t, "create "+name, resp, http.StatusCreated)
+		tun := resp.obj(t)["tunnel"].(map[string]any)
+		return tun["id"].(string), tun
+	}
+	applyTunnel := func(id string) (map[string]any, map[string]any) {
+		t.Helper()
+		resp := p.request(http.MethodPost, "/panel/api/tunnels/"+id+"/apply", nil)
+		expectStatus(t, "apply "+id, resp, http.StatusOK)
+		out := resp.obj(t)
+		return out["apply"].(map[string]any), out["tunnel"].(map[string]any)
+	}
+	return p, fake, agent, nodeID, createTunnel, applyTunnel
+}
+
+func runRepairLocked(t *testing.T, p *testPanel) repairJob {
+	t.Helper()
+	job := repairJob{ID: "rep", Running: true, StartedAt: time.Now().UTC()}
+	p.srv.opMu.Lock()
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	p.srv.repairTunnelsLocked(ctx, &job)
+	cancel()
+	p.srv.opMu.Unlock()
+	recountRepair(&job)
+	return job
+}
+
+func TestRepairLeavesHealthyXUIAdoptedDirectDownloadTunnelUntouched(t *testing.T) {
+	priv, pub, err := tunnel.GenerateX25519KeyPair()
+	if err != nil {
+		t.Fatal(err)
+	}
+	stream := fmt.Sprintf(`{"network":"xhttp","security":"reality","sockopt":{"customKeep":true},"xhttpSettings":{"host":"cdn.example.com","path":"/custom","mode":"auto","xPaddingBytes":"100-200"},"realitySettings":{"dest":"cdn.example.com:443","serverNames":["cdn.example.com"],"privateKey":%q,"shortIds":["abcd1234"],"settings":{"publicKey":%q,"fingerprint":"chrome","spiderX":"/custom-spider"}}}`, priv, pub)
+	p, fake, agent, _, createTunnel, applyTunnel := repairHTTPFixture(t, &model.XUIInbound{
+		ID: 1, Port: 10443, Protocol: "vless", Remark: "OperatorXHTTP", Tag: "manual-1", Listen: "0.0.0.0", Enable: true,
+		Settings:       `{"clients":[{"id":"aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa","email":"owner@example.com","enable":true,"flow":""}],"decryption":"none","fallbacks":[]}`,
+		StreamSettings: stream,
+	})
+	tunID, _ := createTunnel("healthy dd", 10443, map[string]any{
+		"direct_download": true, "create_new_inbound": false,
+	})
+	applyRes, view := applyTunnel(tunID)
+	if applyRes["ok"] != true {
+		t.Fatalf("apply failed: %+v", applyRes)
+	}
+	fake.mu.Lock()
+	createsBefore, updatesBefore := fake.creates, fake.updates
+	inb1Before := fake.inbounds[1].StreamSettings
+	settingsBefore := fake.inbounds[1].Settings
+	fake.mu.Unlock()
+	tunBefore := storedTunnel(t, p.srv, tunID)
+	agent.resetCounts()
+
+	job := runRepairLocked(t, p)
+
+	if job.RemainingCount != 0 {
+		t.Fatalf("healthy x-ui tunnel repair left issues: %+v", job.Issues)
+	}
+	if len(job.Outcomes) != 1 || !job.Outcomes[0].OK || !strings.Contains(job.Outcomes[0].Message, "سالم") {
+		t.Fatalf("unexpected repair outcome: %+v", job.Outcomes)
+	}
+	_, applyCalls := agent.counts()
+	if applyCalls != 0 {
+		t.Fatalf("repair re-applied the healthy x-ui tunnel (%d apply calls)", applyCalls)
+	}
+	fake.mu.Lock()
+	createsAfter, updatesAfter := fake.creates, fake.updates
+	inb1After := fake.inbounds[1].StreamSettings
+	settingsAfter := fake.inbounds[1].Settings
+	fake.mu.Unlock()
+	if createsAfter != createsBefore || updatesAfter != updatesBefore {
+		t.Fatalf("repair rewrote x-ui inbounds: creates %d->%d updates %d->%d", createsBefore, createsAfter, updatesBefore, updatesAfter)
+	}
+	if inb1After != inb1Before || settingsAfter != settingsBefore {
+		t.Fatal("repair changed the healthy adopted inbound's stream or clients")
+	}
+	tunAfter := storedTunnel(t, p.srv, tunID)
+	if tunAfter.TargetPort != tunBefore.TargetPort || tunAfter.Status != model.StatusRunning {
+		t.Fatalf("repair changed healthy tunnel: before=%+v after=%+v", tunBefore, tunAfter)
+	}
+	cfg := tunAfter.EngineConfig
+	if id, _ := cfgInt64(cfg["xui_inbound_id"]); id != 1 || cfg["xui_inbound_adopted"] != true ||
+		cfg["xui_inbound_selected"] != nil || view["xui_managed"] != true {
+		t.Fatalf("healthy adopted tunnel binding changed: %+v", cfg)
+	}
+}
+
+func TestRepairRecoversDeletedSelectedXUIInbound(t *testing.T) {
+	p, fake, _, _, createTunnel, applyTunnel := repairHTTPFixture(t, nil)
+	fake.nextID = 5
+	// Select inbound #1 which does not exist in the panel (deleted by cleanup).
+	tunID, _ := createTunnel("deleted selected", 23456, map[string]any{
+		"direct_download": true, "inbound_id": 1,
+	})
+	before := storedTunnel(t, p.srv, tunID)
+	if before.EngineConfig["xui_inbound_selected"] != true {
+		t.Fatalf("tunnel not marked selected: %+v", before.EngineConfig)
+	}
+
+	job := runRepairLocked(t, p)
+
+	if job.RemainingCount != 0 {
+		t.Fatalf("repair left issues: %+v", job.Issues)
+	}
+	found := false
+	for _, is := range job.Issues {
+		if is.Fixed && strings.Contains(is.Message, "اینباند انتخاب‌شده") && strings.Contains(is.Message, "حذف") {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("expected a fixed deleted-selected-inbound issue, got %+v", job.Issues)
+	}
+	fake.mu.Lock()
+	creates, total := fake.creates, len(fake.inbounds)
+	created := *fake.inbounds[5]
+	fake.mu.Unlock()
+	if creates != 1 || total != 1 || created.ID != 5 || created.Port != 23456 {
+		t.Fatalf("repair did not create a fresh inbound on the tunnel port: creates=%d total=%d inb=%+v", creates, total, created)
+	}
+	after := storedTunnel(t, p.srv, tunID)
+	cfg := after.EngineConfig
+	newID, _ := cfgInt64(cfg["xui_inbound_id"])
+	if newID != 5 || cfg["xui_inbound_selected"] != nil || cfg["xui_inbound_adopted"] != nil ||
+		cfg["xui_managed"] != true {
+		t.Fatalf("recovered tunnel config mismatch: %+v", cfg)
+	}
+	prev := cfgInt64Slice(cfg["xui_prev_selected_ids"])
+	if len(prev) != 1 || prev[0] != 1 {
+		t.Fatalf("deleted inbound id was not remembered in prev ids: %+v", prev)
+	}
+	if after.TargetPort != 23456 || after.Status != model.StatusRunning {
+		t.Fatalf("recovered tunnel target/status mismatch: %+v", after)
+	}
+	applyRes, _ := applyTunnel(tunID)
+	if applyRes["ok"] != true {
+		t.Fatalf("recovered tunnel did not re-apply cleanly: %+v", applyRes)
+	}
+	fake.mu.Lock()
+	creates2 := fake.creates
+	fake.mu.Unlock()
+	if creates2 != 1 {
+		t.Fatalf("recovered tunnel created duplicate inbounds on later apply: %d", creates2)
 	}
 }
